@@ -14,6 +14,9 @@ import { PasswordInput } from "../ui/PasswordInput";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { Select } from "../ui/Select";
+import { EDITOR_COLOR_SCHEME_OPTIONS, THEME_OPTIONS, isAppTheme, isEditorColorScheme, type ThemeSetting } from "../../config/themes";
+
+const resolveThemeOption = (value: string): ThemeSetting => (value === "system" || isAppTheme(value) ? value : "dark");
 
 type SettingsCategory = "appearance" | "sqlCompletion" | "queryExecution" | "explorer" | "keymap" | "templates" | "importExport" | "ai" | "copyTransfer" | "permissions" | "vault" | "updates" | "autoSave" | "cliTools";
 
@@ -23,7 +26,7 @@ interface SettingsDialogProps {
 }
 
 const categories: { id: SettingsCategory; label: string; icon: any; keywords: string[] }[] = [
-  { id: "appearance", label: "Appearance", icon: Monitor, keywords: ["theme", "dark", "light", "compact", "font", "size", "indent", "appearance", "widescreen", "guides", "editor font", "table font"] },
+  { id: "appearance", label: "Appearance", icon: Monitor, keywords: ["theme", "dark", "light", "darcula", "one dark", "vivid", "blue", "color scheme", "syntax", "compact", "font", "size", "indent", "appearance", "widescreen", "guides", "editor font", "table font"] },
   { id: "keymap", label: "Keymap", icon: Keyboard, keywords: ["shortcut", "keyboard", "hotkey", "binding", "preset", "keymap", "shortcuts", "actions"] },
   { id: "sqlCompletion", label: "SQL Code Completion", icon: Zap, keywords: ["completion", "suggest", "alias", "case", "join", "sql", "qualify", "objects", "keyword case", "foreign keys"] },
   { id: "queryExecution", label: "Query Execution", icon: Play, keywords: ["enter", "max rows", "commit", "prefetch", "execute", "run", "auto-commit", "inline", "results"] },
@@ -185,14 +188,19 @@ function AppearanceSettings() {
           <Select
             label="Theme"
             value={settings.theme}
-            onValueChange={(v) => settings.setSetting("theme", v as any)}
-            options={[
-              { label: "Dark", value: "dark" },
-              { label: "Light", value: "light" },
-              { label: "Blue", value: "blue" },
-              { label: "System", value: "system" },
-            ]}
+            onValueChange={(v) => settings.setSetting("theme", resolveThemeOption(v))}
+            options={[...THEME_OPTIONS]}
           />
+
+          <div>
+            <Select
+              label="Editor color scheme"
+              value={isEditorColorScheme(settings.editorColorScheme) ? settings.editorColorScheme : "match"}
+              onValueChange={(v) => settings.setSetting("editorColorScheme", isEditorColorScheme(v) ? v : "match")}
+              options={[...EDITOR_COLOR_SCHEME_OPTIONS]}
+            />
+            <p className="text-[10px] text-[var(--neutral-11)] mt-1 opacity-60">SQL syntax colors. "Match theme" switches with the theme above, like DataGrip.</p>
+          </div>
 
           <ToggleOption
             label="Compact mode"

@@ -273,6 +273,112 @@
 }
 
 /* ------------------------------------------------------------------
+   DARCULA THEME — JetBrains/DataGrip Darcula: #2B2B2B editor, #3C3F41
+   tool windows, #BBBBBB text, #3592C4 focus blue. Mirrored in
+   config/themes.ts (CANVAS_TOKENS.darcula).
+   ------------------------------------------------------------------ */
+.theme-darcula {
+  color-scheme: dark;
+
+  --neutral-1:  #2b2b2b;
+  --neutral-2:  #313335;
+  --neutral-3:  #3c3f41;
+  --neutral-4:  #45494a;
+  --neutral-5:  #4e5254;
+  --neutral-6:  #515151;
+  --neutral-7:  #5e6060;
+  --neutral-8:  #6e6e6e;
+  --neutral-9:  #787878;
+  --neutral-10: #8c8c8c;
+  --neutral-11: #999999;
+  --neutral-12: #bbbbbb;
+
+  --accent-1:  #1a2129;
+  --accent-2:  #1c2631;
+  --accent-3:  #1f2f3e;
+  --accent-4:  #21374b;
+  --accent-5:  #234059;
+  --accent-6:  #264a68;
+  --accent-7:  #2b5a7e;
+  --accent-8:  #2f6f9c;
+  --accent-9:  #3592c4;
+  --accent-10: #4a9fcf;
+  --accent-11: #6fb5dc;
+  --accent-12: #c3e2f3;
+
+  --success-3:  #24301f;
+  --success-6:  #3d5a33;
+  --success-9:  #629755;
+  --success-10: #6fa562;
+  --success-11: #8db87c;
+
+  --warning-3:  #3a3020;
+  --warning-6:  #6b5426;
+  --warning-9:  #d9a343;
+  --warning-10: #e2b257;
+  --warning-11: #ffc66d;
+
+  --danger-3:  #3d2424;
+  --danger-6:  #6b2f2e;
+  --danger-9:  #c75450;
+  --danger-10: #d45f5b;
+  --danger-11: #e0605d;
+}
+
+/* ------------------------------------------------------------------
+   ONE DARK VIVID THEME — palette from the JetBrains One Dark plugin's
+   vivid variant (#21252B chrome, #282C34 editor, #568AF2 accent).
+   Mirrored in config/themes.ts (CANVAS_TOKENS["one-dark-vivid"]).
+   ------------------------------------------------------------------ */
+.theme-one-dark-vivid {
+  color-scheme: dark;
+
+  --neutral-1:  #21252b;
+  --neutral-2:  #282c34;
+  --neutral-3:  #2c313a;
+  --neutral-4:  #323844;
+  --neutral-5:  #3a3f4b;
+  --neutral-6:  #3b4048;
+  --neutral-7:  #4b5263;
+  --neutral-8:  #5c6370;
+  --neutral-9:  #636d83;
+  --neutral-10: #7e8491;
+  --neutral-11: #9da5b4;
+  --neutral-12: #d7dae0;
+
+  --accent-1:  #1c2333;
+  --accent-2:  #1e283d;
+  --accent-3:  #203050;
+  --accent-4:  #233863;
+  --accent-5:  #274276;
+  --accent-6:  #2c4d8a;
+  --accent-7:  #345ca4;
+  --accent-8:  #4070cc;
+  --accent-9:  #568af2;
+  --accent-10: #6d9bf5;
+  --accent-11: #8fb3f7;
+  --accent-12: #d4e2fd;
+
+  --success-3:  #1f3324;
+  --success-6:  #3a5f38;
+  --success-9:  #89ca78;
+  --success-10: #98d288;
+  --success-11: #89ca78;
+
+  --warning-3:  #3a3222;
+  --warning-6:  #6b5a33;
+  --warning-9:  #e5c07b;
+  --warning-10: #ebcb8f;
+  --warning-11: #d19a66;
+
+  --danger-3:  #3e2229;
+  --danger-6:  #6e2d3a;
+  --danger-9:  #ef596f;
+  --danger-10: #f26d80;
+  --danger-11: #ef596f;
+}
+
+/* ------------------------------------------------------------------
    Base
    ------------------------------------------------------------------ */
 :root {
@@ -298,7 +404,9 @@ html, body, #root {
    active theme tokens once the theme class lands on <html>. */
 .theme-dark body,
 .theme-light body,
-.theme-blue body {
+.theme-blue body,
+.theme-darcula body,
+.theme-one-dark-vivid body {
   color: var(--text-primary);
   background: var(--surface-base);
 }

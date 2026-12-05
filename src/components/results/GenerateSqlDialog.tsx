@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle, Code2, Copy, XCircle } from "lucide-react";
 import "../editor/monacoSetup";
 import Editor from "@monaco-editor/react";
-import { defineMonacoThemes, resolveMonacoTheme } from "../../utils/monacoThemes";
-import { useTheme } from "../../contexts/ThemeContext";
+import { defineMonacoThemes } from "../../utils/monacoThemes";
+import { useMonacoTheme } from "../../contexts/ThemeContext";
 import { useSettings } from "../../store/settingsStore";
 import { GENERATE_SQL_KINDS, generateSql, missingKeyColumns, type GenerateSqlKind, type GenerateSqlOptions, type GenerateSqlTarget } from "../../utils/sqlGenerate";
 import { Dialog } from "../ui/Dialog";
@@ -30,7 +30,7 @@ interface GenerateSqlDialogProps {
 const KIND_TABS: { kind: GeneratedSqlKind; label: string }[] = [...GENERATE_SQL_KINDS, { kind: "ddl", label: "DDL" }];
 
 export function GenerateSqlDialog({ open, initialKind, source, target, rows, loadDdl, onClose }: GenerateSqlDialogProps) {
-  const { theme } = useTheme();
+  const monacoTheme = useMonacoTheme();
   const options = useSettings((s) => s.generateSqlOptions);
   const setSetting = useSettings((s) => s.setSetting);
   const [kind, setKind] = useState<GeneratedSqlKind>(initialKind);
@@ -133,7 +133,7 @@ export function GenerateSqlDialog({ open, initialKind, source, target, rows, loa
           <Editor
             height="100%"
             language="sql"
-            theme={resolveMonacoTheme(theme)}
+            theme={monacoTheme}
             beforeMount={defineMonacoThemes}
             value={preview}
             options={{

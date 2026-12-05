@@ -13,6 +13,7 @@ import { Select } from "../ui/Select";
 import { PROVIDERS } from "../../config/providers";
 import { getDefaultDatabaseName } from "../../config/app";
 import { CONNECTION_COLOR_PRESETS, DEFAULT_CONNECTION_COLOR } from "../../config/connectionColors";
+import { effectiveFolderColor } from "../../utils/folderTree";
 import { filterProviders, getComingSoonCount } from "./filterProviders";
 import { invokeCmd } from "../../lib/ipc";
 
@@ -87,7 +88,8 @@ export function ConnectionDialog({ connection, onClose, defaultFolderId }: { con
     filepath: connection?.filepath || "",
     isVault: true,
     vaultCredentialId: connection?.vaultCredentialId || "",
-    color: connection?.color || DEFAULT_CONNECTION_COLOR,
+    // "" = inherit the folder's colour (#244).
+    color: connection ? connection.color || "" : effectiveFolderColor(defaultFolderId, folders) ? "" : DEFAULT_CONNECTION_COLOR,
     // SSH fields
     sshEnabled: connection?.sshEnabled || false,
     sshHost: connection?.sshHost || "",
@@ -655,17 +657,21 @@ export function ConnectionDialog({ connection, onClose, defaultFolderId }: { con
                       </div>
 
                       {/* Connection Color */}
+                      {(() => {
+                        const folderColor = effectiveFolderColor(formData.selectedFolderId || null, folders);
+                        const shownColor = formData.color || folderColor || DEFAULT_CONNECTION_COLOR;
+                        return (
                       <div className="space-y-1.5">
                         <label className={fieldLabelClass}>Connection Color</label>
                         <div className="flex items-center gap-3 flex-wrap">
                           <div className="flex items-center gap-2 bg-[var(--surface-base)] border border-[var(--neutral-7)] rounded-md px-2.5 py-1.5 focus-within:border-[var(--accent-8)] focus-within:ring-1 focus-within:ring-[var(--accent-8)]/30 transition-colors w-44">
                             <div
                               className="relative w-5 h-5 rounded-full border border-[var(--neutral-7)] shadow-sm shrink-0 cursor-pointer overflow-hidden transition-all hover:scale-105"
-                              style={{ backgroundColor: getValidHexColor(formData.color) }}
+                              style={{ backgroundColor: getValidHexColor(shownColor) }}
                             >
                               <input
                                 type="color"
-                                value={getValidHexColor(formData.color)}
+                                value={getValidHexColor(shownColor)}
                                 onChange={(e) => setFormData({ ...formData, color: e.target.value })}
                                 className="absolute inset-0 opacity-0 cursor-pointer w-full h-full scale-150"
                                 title="Pick custom color"
@@ -676,12 +682,26 @@ export function ConnectionDialog({ connection, onClose, defaultFolderId }: { con
                               value={formData.color}
                               onChange={(e) => setFormData({ ...formData, color: e.target.value })}
                               className="w-full bg-transparent text-xs outline-none font-mono text-[var(--neutral-12)]"
-                              placeholder={DEFAULT_CONNECTION_COLOR}
+                              placeholder={folderColor ? "Folder colour" : DEFAULT_CONNECTION_COLOR}
                               title="Custom HEX or RGB color"
                             />
                           </div>
 
                           <div className="flex items-center gap-1.5 flex-wrap">
+                            {folderColor && (
+                              <button
+                                type="button"
+                                onClick={() => setFormData({ ...formData, color: "" })}
+                                aria-pressed={formData.color === ""}
+                                title="Use the folder's colour"
+                                className={`h-5 px-2 rounded-full border text-[10px] flex items-center gap-1 transition-all ${
+                                  formData.color === "" ? "border-[var(--neutral-12)]" : "border-[var(--neutral-7)] hover:border-[var(--neutral-9)]"
+                                }`}
+                              >
+                                <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: folderColor }} />
+                                Folder
+                              </button>
+                            )}
                             {CONNECTION_COLOR_PRESETS.map((color) => (
                               <button
                                 key={color}
@@ -699,6 +719,8 @@ export function ConnectionDialog({ connection, onClose, defaultFolderId }: { con
                           </div>
                         </div>
                       </div>
+                        );
+                      })()}
 
                       {formData.type === "sqlite" ? (
                         <Input

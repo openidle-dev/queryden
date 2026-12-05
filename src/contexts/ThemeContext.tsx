@@ -1,64 +1,53 @@
 import { createContext, useContext, useState, useEffect, ReactNode } from "react";
 import { useSettings } from "../store/settingsStore";
-
-type Theme = "dark" | "light" | "blue";
+import {
+  type AppTheme,
+  THEME_CLASS_NAMES,
+  isDarkTheme,
+  prefersDarkScheme,
+  resolveThemeSetting,
+} from "../config/themes";
+import { resolveMonacoTheme } from "../utils/monacoThemes";
 
 interface ThemeContextType {
-  theme: Theme;
+  theme: AppTheme;
   toggleTheme: () => void;
-  setTheme: (theme: Theme) => void;
+  setTheme: (theme: AppTheme) => void;
 }
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
-function resolveTheme(setting: "dark" | "light" | "blue" | "system"): Theme {
-  if (setting === "system") {
-    return typeof window !== "undefined"
-      ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
-      : "dark";
-  }
-  return setting;
+function applyThemeClass(theme: AppTheme): void {
+  const root = document.documentElement;
+  root.classList.remove(...THEME_CLASS_NAMES);
+  root.classList.add(`theme-${theme}`);
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const settings = useSettings();
-  const [theme, setThemeState] = useState<Theme>(() => resolveTheme(settings.theme));
+  const [theme, setThemeState] = useState<AppTheme>(() => resolveThemeSetting(settings.theme, prefersDarkScheme()));
 
   useEffect(() => {
-    const newTheme = resolveTheme(settings.theme);
-    setThemeState(newTheme);
-    document.documentElement.classList.remove("theme-dark", "theme-light", "theme-blue");
-    document.documentElement.classList.add(`theme-${newTheme}`);
+    setThemeState(resolveThemeSetting(settings.theme, prefersDarkScheme()));
   }, [settings.theme]);
 
   useEffect(() => {
-    document.documentElement.classList.remove("theme-dark", "theme-light", "theme-blue");
-    document.documentElement.classList.add(`theme-${theme}`);
+    applyThemeClass(theme);
   }, [theme]);
 
   useEffect(() => {
+    if (settings.theme !== "system") return;
     const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    const handleChange = () => {
-      if (settings.theme === "system") {
-        const newTheme = resolveTheme("system");
-        setThemeState(newTheme);
-        document.documentElement.classList.remove("theme-dark", "theme-light", "theme-blue");
-        document.documentElement.classList.add(`theme-${newTheme}`);
-      }
-    };
+    const handleChange = () => setThemeState(resolveThemeSetting("system", mediaQuery.matches));
     mediaQuery.addEventListener("change", handleChange);
     return () => mediaQuery.removeEventListener("change", handleChange);
   }, [settings.theme]);
 
-  const toggleTheme = () => {
-    const newTheme = theme === "dark" ? "light" : "dark";
+  const setTheme = (newTheme: AppTheme) => {
     setThemeState(newTheme);
     settings.setSetting("theme", newTheme);
   };
-  const setTheme = (newTheme: Theme) => {
-    setThemeState(newTheme);
-    settings.setSetting("theme", newTheme);
-  };
+  const toggleTheme = () => setTheme(isDarkTheme(theme) ? "light" : "dark");
 
   return (
     <ThemeContext.Provider value={{ theme, toggleTheme, setTheme }}>
@@ -73,4 +62,11 @@ export function useTheme() {
     throw new Error("useTheme must be used within ThemeProvider");
   }
   return context;
+}
+
+/** Monaco theme name for the active UI theme and the editor colour scheme setting. */
+export function useMonacoTheme(): string {
+  const { theme } = useTheme();
+  const scheme = useSettings((s) => s.editorColorScheme);
+  return resolveMonacoTheme(theme, scheme);
 }

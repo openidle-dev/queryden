@@ -12,6 +12,9 @@ import { Copy, FileText, BarChart2, Activity as ActivityIcon, Layers, Table } fr
 import { EmptyStateLauncher } from "./EmptyStateLauncher";
 import { logger } from "../../utils/logger";
 import { splitStatements } from "../../utils/splitStatements";
+import { ddlSyncScope } from "../../utils/ddlSync";
+import { autoSaveFileName } from "../../utils/autoSavePath";
+import { resolveConnectionColor } from "../../utils/folderTree";
 import { mapSelectionStatementsToDocumentLines, mergeGlyphResults } from "../../utils/statementGlyphs";
 import { applyQueryLimit } from "../../utils/applyQueryLimit";
 import { classifyDestructive, formatSqlLiteral, getDefaultPort, isDoBlock as isDoBlockHelper, isMySqlLike, isSelectLike, splitDottedIdentifier, stripSqlToCode, stripTrailingSemicolonAndComments } from "../../utils/sqlDialect";
@@ -131,7 +134,7 @@ export interface MultiResult {
 const MYSQL_SYSTEM_SCHEMAS = new Set(["information_schema", "performance_schema", "mysql", "sys"]);
 
 export function MainContent() {
-  const { connections, folders, sessions, activeConnection, selectedDatabase, currentDb, vaultCredentials, databases: globalDatabases, connectToDatabase, ensureConnectionDb, dropCachedConnection, initialLoadDone, listServerDatabases } = useConnections();
+  const { connections, folders, sessions, activeConnection, selectedDatabase, currentDb, vaultCredentials, databases: globalDatabases, connectToDatabase, ensureConnectionDb, dropCachedConnection, initialLoadDone, listServerDatabases, refreshSchemaFor } = useConnections();
   const { addQuery } = useQueryHistory();
   const settings = useSettings();
   // Gates the query toolbar, tab strip, and results panel. Until a database
@@ -439,14 +442,7 @@ export function MainContent() {
       try {
         const { join } = await import("@tauri-apps/api/path");
         const { mkdir, writeTextFile } = await import("@tauri-apps/plugin-fs");
-        let dir: string;
-        if (settings.autoSavePath) {
-          dir = settings.autoSavePath;
-        } else {
-          const { appDataDir } = await import("@tauri-apps/api/path");
-          const base = await appDataDir();
-          dir = await join(base, "auto-save");
-        }
+        const dir = await resolveAutoSaveDir();
         await mkdir(dir, { recursive: true });
         const lastSaved = autoSaveLastRef.current;
         const writtenIds: string[] = [];
@@ -454,18 +450,7 @@ export function MainContent() {
           if (!tab.query || tab.query.trim() === "") continue;
           if (lastSaved.get(tab.id) === tab.query) continue;
           try {
-            const conn = connectionsRef.current.find(
-              c => c.id === (tab.target?.connectionId || activeConnRef.current?.id),
-            );
-            const folder = conn?.folderId
-              ? foldersRef.current.find(f => f.id === conn.folderId)
-              : null;
-            const folderPart = (folder?.name || conn?.name || "unknown")
-              .replace(/[^a-zA-Z0-9_-]/g, "_");
-            const dbPart = (tab.target?.database || selectedDbRef.current || "none")
-              .replace(/[^a-zA-Z0-9_-]/g, "_");
-            const shortId = tab.id.slice(0, 8);
-            const filePath = await join(dir, `${folderPart}_${dbPart}_${shortId}.sql`);
+            const filePath = await join(dir, tabAutoSaveFileName(tab));
             await writeTextFile(filePath, tab.query);
             lastSaved.set(tab.id, tab.query);
             writtenIds.push(tab.id);
@@ -487,32 +472,24 @@ export function MainContent() {
     };
   }, [settings.autoSaveEnabled, settings.autoSaveInterval, settings.autoSavePath, queryTabs]);
 
+  async function resolveAutoSaveDir(): Promise<string> {
+    if (settings.autoSavePath) return settings.autoSavePath;
+    const { appDataDir, join } = await import("@tauri-apps/api/path");
+    return join(await appDataDir(), "auto-save");
+  }
+
+  function tabAutoSaveFileName(tab: QueryTab): string {
+    const conn = connectionsRef.current.find(
+      c => c.id === (tab.target?.connectionId || activeConnRef.current?.id),
+    );
+    const folder = conn?.folderId ? foldersRef.current.find(f => f.id === conn.folderId) : null;
+    return autoSaveFileName(folder?.name || conn?.name, tab.target?.database || selectedDbRef.current || undefined, tab.id);
+  }
+
   async function getTabAutoSavePath(tab: QueryTab): Promise<string | null> {
     if (!tab.query || tab.query.trim() === "") return null;
-    try {
-      const { join } = await import("@tauri-apps/api/path");
-      let dir: string;
-      if (settings.autoSavePath) {
-        dir = settings.autoSavePath;
-      } else {
-        const { appDataDir } = await import("@tauri-apps/api/path");
-        dir = await appDataDir().then((b: string) => join(b, "auto-save"));
-      }
-      const conn = connectionsRef.current.find(
-        c => c.id === (tab.target?.connectionId || activeConnRef.current?.id),
-      );
-      const folder = conn?.folderId
-        ? foldersRef.current.find(f => f.id === conn.folderId)
-        : null;
-      const folderPart = (folder?.name || conn?.name || "unknown")
-        .replace(/[^a-zA-Z0-9_-]/g, "_");
-      const dbPart = (tab.target?.database || selectedDbRef.current || "none")
-        .replace(/[^a-zA-Z0-9_-]/g, "_");
-      const shortId = tab.id.slice(0, 8);
-      return await join(dir, `${folderPart}_${dbPart}_${shortId}.sql`);
-    } catch {
-      return null;
-    }
+    const { join } = await import("@tauri-apps/api/path");
+    return join(await resolveAutoSaveDir(), tabAutoSaveFileName(tab));
   }
 
   /** Cross-platform clipboard write: uses the modern async API first, falls
@@ -544,52 +521,35 @@ export function MainContent() {
     document.body.removeChild(el);
   }
 
+  /**
+   * Reveal the tab's auto-save file in the OS file manager. The debounced
+   * auto-save may not have written it yet (new tab, recent edits, database
+   * switched), and the opener plugin canonicalizes the path, so a missing file
+   * fails the reveal: write the current text first. An empty tab reveals the
+   * auto-save folder itself.
+   */
   async function openTabFileInExplorer(tab: QueryTab): Promise<void> {
-    // Resolve path and parent directory; handle empty tabs by using the
-    // auto-save directory as fallback parent.
-    let path: string | null = null;
-    let parentDir: string | null = null;
-
     try {
-      const { join, dirname, appDataDir } = await import("@tauri-apps/api/path");
-
-      path = await getTabAutoSavePath(tab);
-      if (path) {
-        parentDir = await dirname(path);
-      } else {
-        parentDir = settings.autoSavePath
-          ? settings.autoSavePath
-          : await appDataDir().then((b: string) => join(b, "auto-save"));
+      const { dirname } = await import("@tauri-apps/api/path");
+      const { mkdir, writeTextFile } = await import("@tauri-apps/plugin-fs");
+      const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
+      const filePath = await getTabAutoSavePath(tab);
+      const dir = filePath ? await dirname(filePath) : await resolveAutoSaveDir();
+      await mkdir(dir, { recursive: true });
+      if (filePath) {
+        await writeTextFile(filePath, tab.query);
+        autoSaveLastRef.current.set(tab.id, tab.query);
+        setQueryTabs(prev => prev.map(t => (t.id === tab.id ? { ...t, originalQuery: tab.query } : t)));
       }
-
-      const { mkdir } = await import("@tauri-apps/plugin-fs");
-      if (parentDir) {
-        await mkdir(parentDir, { recursive: true });
-      }
-    } catch {
-      showToastMessage("Could not prepare file manager path");
-    }
-
-    if (path) {
-      try {
-        const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
-        await revealItemInDir(path);
-        return;
-      } catch {
-        showToastMessage("Could not reveal file, opening parent folder");
-      }
-    }
-
-    if (parentDir) {
-      try {
-        const { openPath } = await import("@tauri-apps/plugin-opener");
-        await openPath(parentDir);
-        return;
-      } catch {
-        showToastMessage("Could not open file manager");
-      }
-    } else {
-      showToastMessage("Could not open file manager");
+      await revealItemInDir(filePath ?? dir);
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      logger.error("Open in Explorer failed:", e);
+      showToastMessage(
+        /forbidden|not allowed|scope/i.test(reason)
+          ? `Can't write to the auto-save folder (outside the allowed locations). Pick a folder in your home directory under Settings → Auto Save. (${reason})`
+          : `Could not open the file manager: ${reason}`,
+      );
     }
   }
 
@@ -2414,6 +2374,14 @@ const executeQuery = useCallback(async (specificQuery?: any, statementInfo?: { l
       });
     } finally {
       if (intervalId) clearInterval(intervalId);
+      // DataGrip-style auto-sync: re-read what the script's DDL changed (also
+      // after a failure, since earlier statements of a script may have run).
+      const ddlSync = ddlSyncScope(statementsToRun.length > 0 ? statementsToRun.join(";\n") : queryToRun, { mysqlLike: isMySqlLike(actualConnection.type) });
+      if (ddlSync.databases) void fetchTabDatabases(actualConnection.id, true);
+      if (ddlSync.schema) {
+        const syncDatabase = (targetConn ? targetConn.database : selectedDatabase) || undefined;
+        refreshSchemaFor(actualConnection.id, syncDatabase).catch((e) => logger.warn("Schema refresh after DDL failed:", e));
+      }
       // Only the latest generation may clear shared run state. A superseded
       // (stale) run reaching its finally must NOT touch shared state at all —
       // a newer run owns it (clearing the gate here would let a third run
@@ -2425,7 +2393,7 @@ const executeQuery = useCallback(async (specificQuery?: any, statementInfo?: { l
         setExecutingTabId(null);
       }
     }
-  }, [activeConnection, connections, selectedDatabase, addQuery, currentDb, vaultCredentials, settings, confirmDialog, appendGlyphResults, ensureConnectionDb, dropCachedConnection]);
+  }, [activeConnection, connections, selectedDatabase, addQuery, currentDb, vaultCredentials, settings, confirmDialog, appendGlyphResults, ensureConnectionDb, dropCachedConnection, fetchTabDatabases, refreshSchemaFor]);
 
   const cancelQuery = useCallback(() => {
     // Signal per-run cancel token so the libpq run-all loop stops early.
@@ -3559,12 +3527,14 @@ const executeQuery = useCallback(async (specificQuery?: any, statementInfo?: { l
 
           const isListing = !!currentConnId && tabDatabasesLoading.has(currentConnId);
           const listError = currentConnId ? tabDatabaseErrors[currentConnId] : undefined;
+          // Status rows go last: the list refreshes while open (onOpen below),
+          // and rows inserted above the databases would shift them under the cursor.
           const dbOptions = [
-            ...(isListing ? [{ label: "Loading databases…", value: "__loading__", disabled: true }] : []),
-            ...(listError && !isListing ? [{ label: "Couldn't list databases (hover ↻ for details)", value: "__error__", disabled: true }] : []),
             ...(allDbs.length > 0
               ? allDbs.map(db => ({ label: db, value: db }))
               : [{ label: currentDbName || "No Database", value: currentDbName || "__none__" }]),
+            ...(isListing ? [{ label: "Loading databases…", value: "__loading__", disabled: true }] : []),
+            ...(listError && !isListing ? [{ label: "Couldn't list databases (hover ↻ for details)", value: "__error__", disabled: true }] : []),
           ];
 
           return (
@@ -3575,6 +3545,7 @@ const executeQuery = useCallback(async (specificQuery?: any, statementInfo?: { l
               placeholder="No Database"
               value={currentDbName || undefined}
               options={dbOptions}
+              onOpen={currentConnId ? () => void fetchTabDatabases(currentConnId, true) : undefined}
               onValueChange={async (dbName) => {
                 if (dbName === "__none__" || dbName === "__loading__" || dbName === "__error__") return;
                 if (activeTabId) {
@@ -3735,7 +3706,7 @@ const executeQuery = useCallback(async (specificQuery?: any, statementInfo?: { l
             const tabConnectionName = tab.target?.connectionName || activeConnection?.name || "No Connection";
             const tabConnectionId = tab.target?.connectionId || activeConnection?.id;
             const tabConnection = connections.find(c => c.id === tabConnectionId);
-            const tabColor = tabConnection?.color || "var(--accent-9)";
+            const tabColor = tabConnection ? resolveConnectionColor(tabConnection, folders) : "var(--accent-9)";
             // Truncate connection name for tab display (show first 12 chars if space is tight)
             const displayConnName = queryTabs.length > 5 && tabConnectionName.length > 12 
               ? tabConnectionName.substring(0, 10) + "..." 
@@ -3888,10 +3859,17 @@ const executeQuery = useCallback(async (specificQuery?: any, statementInfo?: { l
             <MenuItem
               icon={<Clipboard className="w-3.5 h-3.5" />}
               onClick={async () => {
-                const path = await getTabAutoSavePath(ctxTab);
-                if (path) {
-                  await copyToClipboard(path);
-                  showToastMessage("Copied to clipboard");
+                try {
+                  const path = await getTabAutoSavePath(ctxTab);
+                  if (path) {
+                    await copyToClipboard(path);
+                    showToastMessage("Copied to clipboard");
+                  } else {
+                    showToastMessage("Empty tab: nothing is saved to a file yet");
+                  }
+                } catch (e) {
+                  logger.error("Copy File Path failed:", e);
+                  showToastMessage(`Could not resolve the file path: ${e instanceof Error ? e.message : String(e)}`);
                 }
                 setContextMenu(null);
               }}

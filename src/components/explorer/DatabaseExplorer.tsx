@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { ChevronRight, ChevronDown, Database, Table, Folder, FolderOpen, Plus, Search, Server, Columns, Hash, Eye, Variable, Trash2, Edit2, Play, Zap, Code, Download, Upload, Loader2, RefreshCw, Terminal, Plug, Check, AlertCircle, Square, HardDrive, User, Users } from "lucide-react";
+import { ChevronRight, ChevronDown, ArrowUp, ArrowDown, Palette, Database, Table, Folder, FolderOpen, Plus, Search, Server, Columns, Hash, Eye, Variable, Trash2, Edit2, Play, Zap, Code, Download, Upload, Loader2, RefreshCw, Terminal, Plug, Check, AlertCircle, Square, HardDrive, User, Users } from "lucide-react";
 import { buildDatabaseMaintenanceSql, describeDatabaseSessions, isDatabaseInUseError, type DatabaseSession } from "../../utils/ddlBuilders";
 import { buildDatabaseDdl } from "../../utils/databaseDdl";
 import { DisconnectSessionsDialog } from "./DisconnectSessionsDialog";
@@ -18,7 +18,8 @@ import { CreateDatabaseDialog } from "./CreateDatabaseDialog";
 import { CreateLoginRoleDialog } from "./CreateLoginRoleDialog";
 import { logger } from "../../utils/logger";
 import { quoteIdentifier } from "../../utils/sqlSecurity";
-import { buildConnectionTree, descendantFolderIds, type FolderTreeNode } from "../../utils/folderTree";
+import { buildConnectionTree, compareFolders, descendantFolderIds, effectiveFolderColor, folderSiblingPosition, resolveConnectionColor, type FolderTreeNode } from "../../utils/folderTree";
+import { FolderColorDialog } from "./FolderColorDialog";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { Menu, MenuItem, MenuLabel, MenuSeparator, MenuSub } from "../ui/Menu";
@@ -60,7 +61,7 @@ interface DatabaseExplorerProps {
 }
 
 export function DatabaseExplorer({ isAddConnectionDialogOpen = false }: DatabaseExplorerProps = {}) {
-  const { connections, sessions, activeConnection, selectedDatabase, removeConnection, updateConnection, connectToDatabase, schemaItems, loadSchema, getDDL, generateStatement, isLoadingSchema, currentDb, schemaProgress, dropDatabase, renameDatabase, listDatabaseSessions, ensureConnectionDb, createDatabase, createRole, createTable, refreshServer, vaultCredentials, initialLoadDone, getSelectedSchemas, folders, addFolder, renameFolder, removeFolder, moveConnectionToFolder, moveFolder, dropRole } = useConnections();
+  const { connections, sessions, activeConnection, selectedDatabase, removeConnection, updateConnection, connectToDatabase, schemaItems, loadSchema, getDDL, generateStatement, isLoadingSchema, currentDb, schemaProgress, dropDatabase, renameDatabase, listDatabaseSessions, ensureConnectionDb, createDatabase, createRole, createTable, refreshServer, vaultCredentials, initialLoadDone, getSelectedSchemas, folders, addFolder, renameFolder, removeFolder, moveConnectionToFolder, moveFolder, reorderFolder, setFolderColor, dropRole } = useConnections();
   // Ref keeps the latest activeConnection so server-node action() closures
   // always see the current value, not the one captured at tree-build time.
   const activeConnectionRef = useRef(activeConnection);
@@ -78,6 +79,7 @@ export function DatabaseExplorer({ isAddConnectionDialogOpen = false }: Database
   /** Move-to-folder picker (#104). `kind` distinguishes connection vs folder
    *  so we route to the right context-method and skip self+descendants. */
   const [moveTarget, setMoveTarget] = useState<{ kind: "connection" | "folder"; id: string; name: string } | null>(null);
+  const [colorTargetFolderId, setColorTargetFolderId] = useState<string | null>(null);
   const [connectingConnectionIds, setConnectingConnectionIds] = useState<Set<string>>(new Set());
   const isConnecting = connectingConnectionIds.size > 0;
   const [refreshingServerIds, setRefreshingServerIds] = useState<Set<string>>(new Set());
@@ -128,6 +130,8 @@ export function DatabaseExplorer({ isAddConnectionDialogOpen = false }: Database
   const treeContainerRef = useRef<HTMLDivElement>(null);
   const [dragState, setDragState] = useState<{ kind: "connection" | "folder"; id: string } | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  /** Folder-on-folder drops: top/bottom edge of the row reorders (#245), the middle nests. */
+  const [dropPosition, setDropPosition] = useState<"before" | "into" | "after">("into");
   const [dragOverRoot, setDragOverRoot] = useState(false);
   const autoExpandTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   
@@ -587,7 +591,7 @@ export function DatabaseExplorer({ isAddConnectionDialogOpen = false }: Database
         icon: "server",
         contextMenuId: conn.id,
         providerType: conn.type,
-        color: conn.color,
+        color: resolveConnectionColor(conn, folders),
         children: connChildren,
         action: () => {
           // Read activeConnectionRef at call time, not tree-build time, so
@@ -612,6 +616,7 @@ export function DatabaseExplorer({ isAddConnectionDialogOpen = false }: Database
         name: node.name,
         icon: "folder",
         contextMenuId: `folder:${node.id}`,
+        color: effectiveFolderColor(node.id, folders),
         children: node.children.map(buildFolderNode),
       };
     };
@@ -1563,15 +1568,29 @@ export function DatabaseExplorer({ isAddConnectionDialogOpen = false }: Database
     setDragOverRoot(false);
   };
 
+  /** Top / bottom 30% of a folder row reorders a dragged folder around it; anything else nests. */
+  const folderDropPosition = (e: React.DragEvent, node: TreeNode): "before" | "into" | "after" => {
+    if (dragState?.kind !== "folder" || !node.contextMenuId?.startsWith("folder:")) return "into";
+    const row = document.getElementById(`node-${node.id}`);
+    if (!row) return "into";
+    const { top, height } = row.getBoundingClientRect();
+    const y = e.clientY - top;
+    if (y < height * 0.3) return "before";
+    if (y > height * 0.7) return "after";
+    return "into";
+  };
+
   const handleDragOver = (e: React.DragEvent, node: TreeNode) => {
     if (!dragState) return;
     e.preventDefault();
     e.stopPropagation();
     setDragOverRoot(false);
     setDropTargetId((prev) => (prev === node.id ? prev : node.id));
+    const position = folderDropPosition(e, node);
+    setDropPosition((prev) => (prev === position ? prev : position));
 
     // Auto-expand: 600ms timer on collapsed expandable folders
-    const isCollapsibleFolder = node.contextMenuId?.startsWith("folder:");
+    const isCollapsibleFolder = position === "into" && node.contextMenuId?.startsWith("folder:");
     const isCollapsed = !expandedNodes.has(node.id);
     const hasChildNodes = node.children && node.children.length > 0;
     if (isCollapsibleFolder && isCollapsed && hasChildNodes) {
@@ -1619,6 +1638,12 @@ export function DatabaseExplorer({ isAddConnectionDialogOpen = false }: Database
     const ctxId = node.contextMenuId;
     if (!ctxId || !ctxId.startsWith("folder:")) return;
     const targetFolderId = ctxId.replace("folder:", "");
+    const position = folderDropPosition(e, node);
+    if (dragState.kind === "folder" && position !== "into") {
+      if (isValidDropTarget(node)) reorderFolder(dragState.id, { kind: position, targetId: targetFolderId });
+      setDragState(null);
+      return;
+    }
     if (dragState.kind === "connection") {
       await moveConnectionToFolder(dragState.id, targetFolderId);
     } else if (dragState.kind === "folder") {
@@ -1887,8 +1912,11 @@ export function DatabaseExplorer({ isAddConnectionDialogOpen = false }: Database
           onDrop={isDropTarget ? (e) => { handleDrop(e, node); } : undefined}
           className={isValid || isInvalid ? "relative" : undefined}
         >
-          {isValid && (
+          {isValid && dropPosition === "into" && (
             <div className="absolute inset-0 rounded border-2 border-dashed border-[var(--accent-8)] pointer-events-none z-10" />
+          )}
+          {isValid && dropPosition === "before" && (
+            <div className="relative h-0 pointer-events-none z-10"><div className="absolute left-2 right-2 -top-px h-0.5 rounded bg-[var(--accent-9)]" /></div>
           )}
           {isInvalid && (
             <div className="absolute inset-0 rounded border-2 border-solid border-[var(--danger-8)] bg-[var(--danger-3)]/30 pointer-events-none z-10" />
@@ -1979,6 +2007,9 @@ export function DatabaseExplorer({ isAddConnectionDialogOpen = false }: Database
               <span className={`text-[10px] text-[var(--neutral-11)] ${serverConnId ? "ml-1" : "ml-auto"}`}>{node.children?.length}</span>
             )}
           </button>
+          {isValid && dropPosition === "after" && (
+            <div className="relative h-0 pointer-events-none z-10"><div className="absolute left-2 right-2 -top-px h-0.5 rounded bg-[var(--accent-9)]" /></div>
+          )}
           {hasChildren && isExpanded && node.children && renderTree(node.children, depth + 1)}
         </div>
       );
@@ -2137,7 +2168,12 @@ export function DatabaseExplorer({ isAddConnectionDialogOpen = false }: Database
       case "login_role": return <User className="w-3.5 h-3.5 text-green-400" />;
       case "group_role": return <Users className="w-3.5 h-3.5 text-blue-400" />;
       case "trigger": return <Zap className="w-3.5 h-3.5 text-yellow-500" />;
-      case "folder": return isExpanded ? <FolderOpen className="w-3.5 h-3.5 text-yellow-500" /> : <Folder className="w-3.5 h-3.5 text-yellow-500" />;
+      case "folder": {
+        const FolderIcon = isExpanded ? FolderOpen : Folder;
+        return color
+          ? <FolderIcon className="w-3.5 h-3.5" style={{ color }} fill={`color-mix(in srgb, ${color}, transparent 70%)`} />
+          : <FolderIcon className="w-3.5 h-3.5 text-yellow-500" />;
+      }
       case "loading": return <Loader2 className="w-3.5 h-3.5 text-blue-400 animate-spin" />;
       default: return <Folder className="w-3.5 h-3.5" />;
     }
@@ -2421,6 +2457,42 @@ export function DatabaseExplorer({ isAddConnectionDialogOpen = false }: Database
                 >
                   Move to folder…
                 </MenuItem>
+                {(() => {
+                  const { index, count } = folderSiblingPosition(folders, folderId);
+                  return (
+                    <>
+                      <MenuItem
+                        icon={<ArrowUp className="w-3 h-3" />}
+                        disabled={index <= 0}
+                        onClick={() => {
+                          reorderFolder(folderId, { kind: "up" });
+                          closeContextMenu();
+                        }}
+                      >
+                        Move up
+                      </MenuItem>
+                      <MenuItem
+                        icon={<ArrowDown className="w-3 h-3" />}
+                        disabled={index < 0 || index >= count - 1}
+                        onClick={() => {
+                          reorderFolder(folderId, { kind: "down" });
+                          closeContextMenu();
+                        }}
+                      >
+                        Move down
+                      </MenuItem>
+                    </>
+                  );
+                })()}
+                <MenuItem
+                  icon={<Palette className="w-3 h-3" style={folder.color ? { color: folder.color } : undefined} />}
+                  onClick={() => {
+                    setColorTargetFolderId(folderId);
+                    closeContextMenu();
+                  }}
+                >
+                  Set colour…
+                </MenuItem>
                 <MenuSeparator />
                 <MenuItem
                   tone="danger"
@@ -2552,6 +2624,25 @@ export function DatabaseExplorer({ isAddConnectionDialogOpen = false }: Database
 
       {/* Move-to-folder picker (#104). Excludes self + descendants when
           moving a folder so the user can't construct a cycle. */}
+      {colorTargetFolderId && (() => {
+        const target = folders.find((f) => f.id === colorTargetFolderId);
+        if (!target) return null;
+        const inFolder = descendantFolderIds(target.id, folders);
+        const ownColorCount = connections.filter((c) => c.folderId && inFolder.has(c.folderId) && c.color).length;
+        return (
+          <FolderColorDialog
+            folderName={target.name}
+            initialColor={target.color}
+            ownColorConnectionCount={ownColorCount}
+            onCancel={() => setColorTargetFolderId(null)}
+            onSave={(color, applyToConnections) => {
+              setFolderColor(target.id, color, { applyToConnections });
+              setColorTargetFolderId(null);
+            }}
+          />
+        );
+      })()}
+
       {moveTarget && (
         <MoveToFolderDialog
           target={moveTarget}
@@ -3432,7 +3523,7 @@ function MoveToFolderDialog({ target, folders, onCancel, onPick }: MoveToFolderD
   const walk = (parentId: string | null, depth: number) => {
     const siblings = folders
       .filter((f) => (f.parentId ?? null) === parentId)
-      .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+      .sort(compareFolders);
     for (const f of siblings) {
       flat.push({ folder: f, depth });
       walk(f.id, depth + 1);

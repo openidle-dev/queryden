@@ -64,6 +64,7 @@ export interface FolderDto {
   name: string;
   parent_id?: string | null;
   order: number;
+  color?: string | null;
 }
 
 /** Mirrors `storage.rs::ImportAdvancedResult`. */

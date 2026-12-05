@@ -5,6 +5,7 @@ import { DatabaseExplorer } from "../explorer/DatabaseExplorer";
 import { FilesExplorer } from "../explorer/FilesExplorer";
 import { ConnectionDialog } from "../explorer/ConnectionDialog";
 import { useTheme } from "../../contexts/ThemeContext";
+import { resolveConnectionColor } from "../../utils/folderTree";
 import { useConnections } from "../../contexts/useConnections";
 import { useSettings } from "../../store/settingsStore";
 import { Database, Files, Settings, Search, X, HelpCircle, Table, Eye, Variable, BookOpen, AlertTriangle, CheckCircle, ChevronRight } from "lucide-react";
@@ -23,7 +24,7 @@ const toolToggleActiveClass = "bg-[var(--accent-3)] text-[var(--accent-11)] hove
 
 export function AppLayout() {
   const { theme } = useTheme();
-  const { activeConnection, selectedDatabase, schemaItems, connectionsLoadError } = useConnections();
+  const { activeConnection, selectedDatabase, schemaItems, connectionsLoadError, folders } = useConnections();
   const settings = useSettings();
   const [showExplorer, setShowExplorer] = useState(true);
   const { name: appName } = useAppInfo();
@@ -429,7 +430,7 @@ export function AppLayout() {
               <div className="flex items-center gap-1.5">
                 <span
                   className="w-2 h-2 rounded-full border border-black/20"
-                  style={{ backgroundColor: activeConnection.color || "#06b6d4" }}
+                  style={{ backgroundColor: resolveConnectionColor(activeConnection, folders) }}
                 />
                 <span className="font-medium text-[var(--neutral-12)]">{activeConnection.name}</span>
               </div>

@@ -1,6 +1,6 @@
 import { createContext, useState, useEffect, useRef, ReactNode } from "react";
 import { invokeCmd, StoredConnectionDto, VaultCredentialDto, FolderDto } from "../lib/ipc";
-import { wouldCreateCycle } from "../utils/folderTree";
+import { descendantFolderIds, effectiveFolderColor, reorderFolder as reorderFolderInList, wouldCreateCycle, type FolderPlacement } from "../utils/folderTree";
 import { useSettings } from "../store/settingsStore";
 import { getDefaultDatabaseName } from "../config/app";
 import { quoteIdentifier } from "../utils/sqlSecurity";
@@ -59,6 +59,8 @@ export interface Folder {
   name: string;
   parentId: string | null;
   order: number;
+  /** Explorer colour; connections inside without their own colour inherit it (#244). */
+  color?: string;
 }
 
 export interface VaultCredential {
@@ -246,6 +248,12 @@ interface ConnectionContextType {
   refreshServer: (connId: string) => Promise<void>;
   /** The databases on any saved connection's server; also refreshes a connected server's explorer list. */
   listServerDatabases: (connId: string) => Promise<string[]>;
+  /**
+   * Re-read one database's objects after DDL: drops its completion snapshot and
+   * reloads the explorer tree when it is the database the explorer shows.
+   * Connection handles stay open.
+   */
+  refreshSchemaFor: (connId: string, database?: string) => Promise<void>;
   createTable: (payload: CreateTablePayload) => Promise<void>;
   executeDataCopy: (sourceTable: string, targetTable: string, targetDB: string, options?: {
     method?: "insert" | "copy" | "pgdump";
@@ -285,6 +293,14 @@ interface ConnectionContextType {
    * i.e. `parentId` is the folder itself or one of its descendants.
    */
   moveFolder: (id: string, parentId: string | null) => Promise<void>;
+  /** Move a folder up/down among its siblings, or before/after another folder (#245). */
+  reorderFolder: (id: string, placement: FolderPlacement) => void;
+  /**
+   * Set or clear a folder's colour (#244). With `applyToConnections`, the
+   * connections in the folder and its subfolders drop their own colour so
+   * they inherit it.
+   */
+  setFolderColor: (id: string, color: string | undefined, opts: { applyToConnections: boolean }) => void;
 }
 
 export const ConnectionContext = createContext<ConnectionContextType | undefined>(undefined);
@@ -371,6 +387,7 @@ function folderDtoToFolder(f: FolderDto): Folder {
     name: f.name,
     parentId: f.parent_id ?? null,
     order: f.order,
+    color: f.color ?? undefined,
   };
 }
 
@@ -380,6 +397,7 @@ function folderToDto(f: Folder): FolderDto {
     name: f.name,
     parent_id: f.parentId,
     order: f.order,
+    color: f.color ?? null,
   };
 }
 
@@ -663,7 +681,8 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
   };
 
   const addConnection = (conn: DatabaseConnection) => {
-    if (!conn.color) {
+    // No colour inside a coloured folder means "inherit it" (#244).
+    if (!conn.color && !effectiveFolderColor(conn.folderId, folders)) {
       conn.color = COLORS[connections.length % COLORS.length];
     }
     setConnections((prev) => [...prev, conn]);
@@ -789,6 +808,19 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     );
   };
 
+  const reorderFolder = (id: string, placement: FolderPlacement): void => {
+    setFolders((prev) => reorderFolderInList(prev, id, placement));
+  };
+
+  const setFolderColor = (id: string, color: string | undefined, { applyToConnections }: { applyToConnections: boolean }): void => {
+    setFolders((prev) => prev.map((f) => (f.id === id ? { ...f, color: color || undefined } : f)));
+    if (!applyToConnections) return;
+    const inFolder = descendantFolderIds(id, folders);
+    const inherit = (c: DatabaseConnection) => (c.folderId && inFolder.has(c.folderId) ? { ...c, color: undefined } : c);
+    setConnections((prev) => prev.map(inherit));
+    setActiveConnection((current) => (current ? inherit(current) : current));
+  };
+
   /**
    * Resolve a connection's credentials: explicit override first, otherwise
    * the vault credential referenced by the connection — with a direct reload
@@ -908,6 +940,17 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     await loadServerObjects(connection, db, { includeDatabases: true });
     if (activeConnIdRef.current === connId && session.selectedDatabase) {
       await loadSchema(session.selectedDatabase, undefined, true);
+    }
+  };
+
+  const refreshSchemaFor = async (connId: string, database?: string) => {
+    const dbName = database || connections.find((c) => c.id === connId)?.database;
+    const key = `${connId}::${dbName}`;
+    schemaCacheRef.current.delete(key);
+    schemaPendingRef.current.delete(key);
+    const shown = sessionsRef.current[connId]?.selectedDatabase;
+    if (activeConnIdRef.current === connId && shown && shown === dbName) {
+      await loadSchema(shown, undefined, true);
     }
   };
 
@@ -2458,6 +2501,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
         refreshRoles,
         refreshServer,
         listServerDatabases,
+        refreshSchemaFor,
         createTable,
         executeDataCopy,
         reloadConnections,
@@ -2489,6 +2533,8 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
         removeFolder,
         moveConnectionToFolder,
         moveFolder,
+        reorderFolder,
+        setFolderColor,
       }}
     >
       {children}

@@ -2,9 +2,9 @@ import { useState, useEffect } from "react";
 import { X, GitCompare, ChevronRight, AlertCircle, GitMerge, ArrowRight, Check, Play, Loader2, CheckSquare, Square, Info } from "lucide-react";
 import "../editor/monacoSetup";
 import { DiffEditor } from "@monaco-editor/react";
-import { defineMonacoThemes, resolveMonacoTheme } from "../../utils/monacoThemes";
+import { defineMonacoThemes } from "../../utils/monacoThemes";
 import { useConnections } from "../../contexts/useConnections";
-import { useTheme } from "../../contexts/ThemeContext";
+import { useMonacoTheme } from "../../contexts/ThemeContext";
 import { ToolGuideWizard } from "./ToolGuideWizard";
 import { useConfirmDialog } from "../ui/ConfirmDialog";
 import { useSettings } from "../../store/settingsStore";
@@ -28,7 +28,7 @@ interface TableDiff {
 
 export function CompareDialog({ isOpen, onClose }: CompareDialogProps) {
   const { databases, getDDL, copyTableData, executeDataCopy, schemaItems, selectedDatabase, activeConnection, currentDb } = useConnections();
-  const { theme } = useTheme();
+  const monacoTheme = useMonacoTheme();
   const [mode, setMode] = useState<"compare" | "merge">("compare");
   const [leftSelection, setLeftSelection] = useState<{ db: string; table: string }>({ db: selectedDatabase || "", table: "" });
   const [rightSelection, setRightSelection] = useState<{ db: string; table: string }>({ db: selectedDatabase || "", table: "" });
@@ -635,7 +635,7 @@ export function CompareDialog({ isOpen, onClose }: CompareDialogProps) {
                   language="sql"
                   original={leftDDL}
                   modified={rightDDL}
-                  theme={resolveMonacoTheme(theme)}
+                  theme={monacoTheme}
                   beforeMount={defineMonacoThemes}
                   options={{
                     renderSideBySide: true,

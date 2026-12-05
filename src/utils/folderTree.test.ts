@@ -2,8 +2,13 @@ import { describe, it, expect } from "vitest";
 import {
   buildConnectionTree,
   descendantFolderIds,
+  effectiveFolderColor,
+  folderSiblingPosition,
+  reorderFolder,
+  resolveConnectionColor,
   wouldCreateCycle,
 } from "./folderTree";
+import { DEFAULT_CONNECTION_COLOR } from "../config/connectionColors";
 import type { Folder, DatabaseConnection } from "../contexts/ConnectionContext";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────
@@ -153,5 +158,86 @@ describe("wouldCreateCycle", () => {
       folder("unrelated"),
     ];
     expect(wouldCreateCycle("b", "unrelated", tree)).toBe(false);
+  });
+});
+
+// ── reorderFolder (#245) ─────────────────────────────────────────────────
+
+const rootOrder = (folders: Folder[], parentId: string | null = null) =>
+  buildConnectionTree(folders, [])
+    .flatMap(function walk(n): FolderTreeNodeLike[] { return [n, ...n.children.flatMap(walk)]; })
+    .filter((n) => n.folder && (n.folder.parentId ?? null) === parentId)
+    .map((n) => n.id);
+type FolderTreeNodeLike = ReturnType<typeof buildConnectionTree>[number];
+
+describe("reorderFolder", () => {
+  const base = [folder("a", null, 0), folder("b", null, 1), folder("c", null, 2), folder("x", "a", 0), folder("y", "a", 1)];
+
+  it("moves a folder up and down among its siblings", () => {
+    expect(rootOrder(reorderFolder(base, "c", { kind: "up" }))).toEqual(["a", "c", "b"]);
+    expect(rootOrder(reorderFolder(base, "a", { kind: "down" }))).toEqual(["b", "a", "c"]);
+  });
+
+  it("is a no-op at the edges", () => {
+    expect(reorderFolder(base, "a", { kind: "up" })).toBe(base);
+    expect(reorderFolder(base, "c", { kind: "down" })).toBe(base);
+  });
+
+  it("drops before / after a sibling", () => {
+    expect(rootOrder(reorderFolder(base, "c", { kind: "before", targetId: "a" }))).toEqual(["c", "a", "b"]);
+    expect(rootOrder(reorderFolder(base, "a", { kind: "after", targetId: "c" }))).toEqual(["b", "c", "a"]);
+  });
+
+  it("reparents when dropped next to a folder in another parent", () => {
+    const moved = reorderFolder(base, "b", { kind: "after", targetId: "x" });
+    expect(moved.find((f) => f.id === "b")?.parentId).toBe("a");
+    expect(rootOrder(moved, "a")).toEqual(["x", "b", "y"]);
+    expect(rootOrder(moved)).toEqual(["a", "c"]);
+  });
+
+  it("refuses to drop a folder next to its own descendant", () => {
+    expect(reorderFolder(base, "a", { kind: "before", targetId: "x" })).toBe(base);
+  });
+
+  it("settles duplicate orders from older files into a dense sequence", () => {
+    const dupes = [folder("p", null, 0, "p"), folder("q", null, 0, "q"), folder("r", null, 0, "r")];
+    const moved = reorderFolder(dupes, "r", { kind: "up" });
+    expect(rootOrder(moved)).toEqual(["p", "r", "q"]);
+    expect(moved.map((f) => f.order).sort()).toEqual([0, 1, 2]);
+  });
+
+  it("reports sibling position for menu enablement", () => {
+    expect(folderSiblingPosition(base, "b")).toEqual({ index: 1, count: 3 });
+    expect(folderSiblingPosition(base, "y")).toEqual({ index: 1, count: 2 });
+  });
+});
+
+// ── folder colours (#244) ────────────────────────────────────────────────
+
+describe("folder colours", () => {
+  const folders = [
+    { ...folder("prod"), color: "#ef4444" },
+    folder("eu", "prod"),
+    { ...folder("staging"), color: "#22c55e" },
+    folder("plain"),
+  ];
+
+  it("inherits the nearest ancestor's colour", () => {
+    expect(effectiveFolderColor("eu", folders)).toBe("#ef4444");
+    expect(effectiveFolderColor("plain", folders)).toBeUndefined();
+    expect(effectiveFolderColor(null, folders)).toBeUndefined();
+  });
+
+  it("lets a connection's own colour win, then its folder chain, then the default", () => {
+    expect(resolveConnectionColor({ color: "#3b82f6", folderId: "eu" }, folders)).toBe("#3b82f6");
+    expect(resolveConnectionColor({ color: undefined, folderId: "eu" }, folders)).toBe("#ef4444");
+    expect(resolveConnectionColor({ color: "", folderId: "staging" }, folders)).toBe("#22c55e");
+    expect(resolveConnectionColor({ color: undefined, folderId: "plain" }, folders)).toBe(DEFAULT_CONNECTION_COLOR);
+    expect(resolveConnectionColor(null, folders)).toBe(DEFAULT_CONNECTION_COLOR);
+  });
+
+  it("survives a cyclic folder list", () => {
+    const cyclic = [folder("a", "b"), folder("b", "a")];
+    expect(effectiveFolderColor("a", cyclic)).toBeUndefined();
   });
 });

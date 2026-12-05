@@ -27,6 +27,17 @@ export function edgeEnabledIndex(options: readonly SelectableOption[], edge: "fi
   return edge === "first" ? nextEnabledIndex(options, -1, 1) : nextEnabledIndex(options, options.length, -1);
 }
 
+/** Where the highlight goes when the options change under an open list: the same option by value, else the first enabled one. */
+export function followActiveIndex(
+  before: readonly (SelectableOption & { value: string })[],
+  after: readonly (SelectableOption & { value: string })[],
+  active: number,
+): number {
+  const activeValue = before[active]?.value;
+  const moved = after.findIndex((o) => o.value === activeValue && !o.disabled);
+  return moved >= 0 ? moved : edgeEnabledIndex(after, "first");
+}
+
 /**
  * The option a typed prefix selects, searching after `from` and wrapping, so
  * typing the same letter again cycles through options starting with it.
