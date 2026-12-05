@@ -69,6 +69,33 @@ describe("SQL grammar", () => {
     expect(typeOf("select user.id from t", "user")).toBe("identifier");
   });
 
+  it("colours a builtin function name used as a column as an identifier", () => {
+    expect(typeOf("UPDATE orders SET total = 1", "total")).toBe("identifier");
+    expect(typeOf("select count from stats", "count")).toBe("identifier");
+    expect(typeOf("select total(x) from t", "total")).toBe("predefined");
+    expect(typeOf("select current_date", "current_date")).toBe("predefined");
+  });
+
+  it("tokenizes DML and CTEs without falling back to untyped text", () => {
+    const sql = [
+      "WITH RECURSIVE paid AS (SELECT o.customer_id, SUM(o.total)::numeric(10,2) AS revenue FROM public.orders o WHERE o.status = 'paid' GROUP BY 1)",
+      "SELECT c.name, rank() OVER (ORDER BY p.revenue DESC) FROM customers c JOIN paid p ON p.customer_id = c.id LIMIT $1;",
+      "INSERT INTO customers (name, email) VALUES ('Grace', 'g@x.io') ON CONFLICT (email) DO NOTHING RETURNING id;",
+      "UPDATE orders SET status = 'shipped', total = total * 1.1 WHERE id IN (SELECT id FROM orders WHERE status IS NOT NULL);",
+      "DELETE FROM orders o USING customers c WHERE o.customer_id = c.id AND c.email LIKE '%@spam.io';",
+    ].join("\n");
+    const toks = tokenize(sql);
+    for (const kw of ["WITH", "RECURSIVE", "INSERT", "INTO", "VALUES", "CONFLICT", "RETURNING", "UPDATE", "SET", "DELETE", "USING", "OVER"]) {
+      expect(typeOf(sql, kw), kw).toBe("keyword");
+    }
+    expect(toks.filter(([p]) => p === "total").map(([, k]) => k)).toEqual(["identifier", "identifier", "identifier"]);
+    expect(toks.filter(([, k]) => k === "string").map(([p]) => p)).toEqual(["'paid'", "'Grace'", "'g@x.io'", "'shipped'", "'%@spam.io'"]);
+    expect(typeOf(sql, "numeric")).toBe("type");
+    expect(typeOf(sql, "1.1")).toBe("number");
+    expect(typeOf(sql, "$1")).toBe("variable");
+    expect(toks.every(([, k]) => k !== "" && k !== "source")).toBe(true);
+  });
+
   it("colours functions, types, numbers and comments", () => {
     expect(typeOf("select coalesce(a, 1)", "coalesce")).toBe("predefined");
     expect(typeOf("select my_func(a)", "my_func")).toBe("function");

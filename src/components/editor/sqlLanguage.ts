@@ -133,6 +133,7 @@ export const sqlMonarchLanguage: Monaco.languages.IMonarchLanguage = {
           },
         },
       ],
+      // A builtin function name without `(` is a column (`SET total = total * 2`).
       [
         /[A-Za-z_][\w$]*/,
         {
@@ -141,7 +142,6 @@ export const sqlMonarchLanguage: Monaco.languages.IMonarchLanguage = {
             "@typeKeywords": "type",
             "@constants": "keyword",
             "@builtinVariables": "predefined",
-            "@builtinFunctions": "predefined",
             "@default": "identifier",
           },
         },

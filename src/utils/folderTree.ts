@@ -8,6 +8,7 @@
  * outside of Tauri.
  */
 import type { Folder, DatabaseConnection } from "../contexts/ConnectionContext";
+import { DEFAULT_CONNECTION_COLOR } from "../config/connectionColors";
 
 /** A node in the rendered explorer tree. Loose shape — keeps the helper
  *  reusable from anywhere that needs to walk folders + connections. */
@@ -53,7 +54,7 @@ export function buildConnectionTree(
     childrenByParent.set(key, arr);
   }
   for (const arr of childrenByParent.values()) {
-    arr.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+    arr.sort(compareFolders);
   }
 
   const connsByFolder = new Map<string | null, DatabaseConnection[]>();
@@ -141,4 +142,86 @@ export function wouldCreateCycle(
   if (newParentId === null) return false;
   if (newParentId === folderId) return true;
   return descendantFolderIds(folderId, folders).has(newParentId);
+}
+
+/** Sibling order: `order`, then name for ties. */
+export function compareFolders(a: Folder, b: Folder): number {
+  return a.order - b.order || a.name.localeCompare(b.name);
+}
+
+function sortedSiblings(folders: Folder[], parentId: string | null): Folder[] {
+  return folders.filter((f) => (f.parentId ?? null) === parentId).sort(compareFolders);
+}
+
+/** Index of a folder among its siblings and how many siblings there are, for Move Up / Move Down. */
+export function folderSiblingPosition(folders: Folder[], id: string): { index: number; count: number } {
+  const target = folders.find((f) => f.id === id);
+  if (!target) return { index: -1, count: 0 };
+  const siblings = sortedSiblings(folders, target.parentId ?? null);
+  return { index: siblings.findIndex((f) => f.id === id), count: siblings.length };
+}
+
+export type FolderPlacement =
+  | { kind: "up" }
+  | { kind: "down" }
+  | { kind: "before"; targetId: string }
+  | { kind: "after"; targetId: string };
+
+/**
+ * Move a folder among its siblings (#245), or next to a folder in another
+ * parent (drag-drop). Siblings of the destination get dense orders 0..n-1, so
+ * duplicate or sparse orders from older files settle. Returns `folders`
+ * unchanged for a no-op or a move that would create a cycle.
+ */
+export function reorderFolder(folders: Folder[], id: string, placement: FolderPlacement): Folder[] {
+  const moving = folders.find((f) => f.id === id);
+  if (!moving) return folders;
+
+  let parentId: string | null;
+  let insertAt: number;
+  let siblings: Folder[];
+  if (placement.kind === "up" || placement.kind === "down") {
+    parentId = moving.parentId ?? null;
+    const all = sortedSiblings(folders, parentId);
+    const index = all.findIndex((f) => f.id === id);
+    insertAt = placement.kind === "up" ? index - 1 : index + 1;
+    if (insertAt < 0 || insertAt >= all.length) return folders;
+    siblings = all.filter((f) => f.id !== id);
+  } else {
+    const target = folders.find((f) => f.id === placement.targetId);
+    if (!target || target.id === id) return folders;
+    parentId = target.parentId ?? null;
+    if (wouldCreateCycle(id, parentId, folders)) return folders;
+    siblings = sortedSiblings(folders, parentId).filter((f) => f.id !== id);
+    const targetIndex = siblings.findIndex((f) => f.id === target.id);
+    insertAt = placement.kind === "before" ? targetIndex : targetIndex + 1;
+  }
+
+  const ordered = [...siblings];
+  ordered.splice(insertAt, 0, moving);
+  const orderById = new Map(ordered.map((f, i) => [f.id, i]));
+  return folders.map((f) => {
+    const order = orderById.get(f.id);
+    if (order === undefined) return f;
+    return f.id === id ? { ...f, parentId, order } : { ...f, order };
+  });
+}
+
+/** A folder's own colour, else its nearest ancestor's (#244). */
+export function effectiveFolderColor(folderId: string | null | undefined, folders: Folder[]): string | undefined {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const seen = new Set<string>();
+  let current = folderId ? byId.get(folderId) : undefined;
+  while (current && !seen.has(current.id)) {
+    if (current.color) return current.color;
+    seen.add(current.id);
+    current = current.parentId ? byId.get(current.parentId) : undefined;
+  }
+  return undefined;
+}
+
+/** The colour a connection is drawn with: its own, else its folder chain's, else the default. */
+export function resolveConnectionColor(connection: Pick<DatabaseConnection, "color" | "folderId"> | null | undefined, folders: Folder[]): string {
+  if (!connection) return DEFAULT_CONNECTION_COLOR;
+  return connection.color || effectiveFolderColor(connection.folderId, folders) || DEFAULT_CONNECTION_COLOR;
 }

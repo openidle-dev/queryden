@@ -670,6 +670,10 @@ pub struct Folder {
     /// Sort key among siblings of the same parent. The frontend assigns
     /// these; ties broken by id for determinism.
     pub order: i32,
+    /// Explorer colour; connections in the folder without their own colour
+    /// inherit it. Absent in files written before folder colours existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1628,5 +1632,29 @@ mod secret_settings_tests {
         open_secret_settings(&mut settings, &dir);
         assert_eq!(settings["aiApiKey"], "");
         fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod folder_serde_tests {
+    use super::*;
+
+    #[test]
+    fn folders_written_before_colours_still_load() {
+        let json = r#"{"folders":[{"id":"f1","name":"Prod","order":0}],"version":1,"machine_fingerprint":"m"}"#;
+        let data: FoldersData = serde_json::from_str(json).unwrap();
+        assert_eq!(data.folders[0].color, None);
+        assert_eq!(data.folders[0].parent_id, None);
+    }
+
+    #[test]
+    fn folder_colour_round_trips_and_is_omitted_when_unset() {
+        let coloured = Folder { id: "f1".into(), name: "Prod".into(), parent_id: None, order: 2, color: Some("#ef4444".into()) };
+        let back: Folder = serde_json::from_str(&serde_json::to_string(&coloured).unwrap()).unwrap();
+        assert_eq!(back.color.as_deref(), Some("#ef4444"));
+        assert_eq!(back.order, 2);
+
+        let plain = Folder { color: None, ..coloured };
+        assert!(!serde_json::to_string(&plain).unwrap().contains("color"));
     }
 }

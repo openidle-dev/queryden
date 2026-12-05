@@ -1,9 +1,9 @@
 import { useRef, useEffect, memo, useCallback, useMemo } from "react";
 import "./monacoSetup";
 import Editor, { OnMount } from "@monaco-editor/react";
-import { defineMonacoThemes, resolveMonacoTheme } from "../../utils/monacoThemes";
+import { defineMonacoThemes } from "../../utils/monacoThemes";
 import { Code as CodeIcon, Loader2, CheckCircle, XCircle } from "lucide-react";
-import { useTheme } from "../../contexts/ThemeContext";
+import { useMonacoTheme } from "../../contexts/ThemeContext";
 import { useConnections } from "../../contexts/useConnections";
 import { useSettings } from "../../store/settingsStore";
 import { useLocalHistory } from "../../store/localHistoryStore";
@@ -318,7 +318,7 @@ export const QueryEditor = memo(function QueryEditor({
   onRunOnMountDone,
   errorMarker,
 }: QueryEditorProps) {
-  const { theme } = useTheme();
+  const monacoTheme = useMonacoTheme();
   const settings = useSettings();
   const editorRef = useRef<any>(null);
   const monacoRef = useRef<any>(null);
@@ -1228,7 +1228,7 @@ export const QueryEditor = memo(function QueryEditor({
         <Editor
           height="100%"
           language="sql"
-          theme={resolveMonacoTheme(theme)}
+          theme={monacoTheme}
           value={value}
           onChange={(value) => onChange(value || "")}
           beforeMount={defineMonacoThemes}

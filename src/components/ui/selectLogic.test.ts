@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { edgeEnabledIndex, nextEnabledIndex, placeListbox, typeaheadIndex } from "./selectLogic";
+import { edgeEnabledIndex, followActiveIndex, nextEnabledIndex, placeListbox, typeaheadIndex } from "./selectLogic";
 
 const opts = [
   { label: "Loading…", value: "__loading__", disabled: true },
@@ -61,5 +61,22 @@ describe("placeListbox", () => {
     const p = placeListbox({ top: 250, bottom: 278, left: 950, width: 160 }, { width: 200, height: 900 }, viewport);
     expect(p.maxHeight).toBe(600 - 278 - 4 - 4);
     expect(p.left).toBe(1000 - 200 - 4);
+  });
+});
+
+describe("followActiveIndex", () => {
+  const before = [
+    { label: "odoo", value: "odoo" },
+    { label: "postgres", value: "postgres" },
+  ];
+
+  it("keeps the highlighted database when a refresh inserts one above it", () => {
+    const after = [{ label: "goodx", value: "goodx" }, ...before, { label: "Loading…", value: "__loading__", disabled: true }];
+    expect(after[followActiveIndex(before, after, 1)].value).toBe("postgres");
+  });
+
+  it("falls back to the first enabled option when the highlighted one disappears", () => {
+    const after = [{ label: "Loading…", value: "__loading__", disabled: true }, { label: "odoo", value: "odoo" }];
+    expect(followActiveIndex(before, after, 1)).toBe(1);
   });
 });

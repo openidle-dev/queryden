@@ -16,6 +16,8 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import "../../styles/erd.css";
+import { useTheme } from "../../contexts/ThemeContext";
+import { CANVAS_TOKENS, isDarkTheme } from "../../config/themes";
 import TableNode, { type TableNodeData } from "./TableNode";
 import RelationshipEdge, { type RelationshipEdgeData } from "./RelationshipEdge";
 
@@ -49,16 +51,11 @@ function ERDFlow({ initialNodes, initialEdges }: ERDCanvasProps) {
     setEdges(initialEdges);
   }, [initialNodes, initialEdges, setNodes, setEdges]);
 
+  const { theme } = useTheme();
   const { nodeColor, nodeStroke, bgColor } = useMemo(() => {
-    const isDark =
-      document.documentElement.classList.contains("dark") ||
-      document.documentElement.getAttribute("data-theme") === "dark";
-    return {
-      nodeColor: isDark ? "#272a2d" : "#e7e8ec",
-      nodeStroke: isDark ? "#43484e" : "#cdced7",
-      bgColor: isDark ? "#111113" : "#f9f9fb",
-    };
-  }, []);
+    const t = CANVAS_TOKENS[theme];
+    return { nodeColor: t.neutral4, nodeStroke: t.neutral7, bgColor: isDarkTheme(theme) ? t.neutral1 : t.neutral2 };
+  }, [theme]);
 
   return (
     <ReactFlow

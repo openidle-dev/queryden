@@ -3,6 +3,7 @@ import { invokeCmd } from "../lib/ipc";
 import { logger } from "../utils/logger";
 import type { NodeGroupBy, NodeTemplate } from "../utils/multiQueryNodes";
 import type { GenerateSqlOptions } from "../utils/sqlGenerate";
+import type { EditorColorScheme, ThemeSetting } from "../config/themes";
 
 export interface DBSettings {
   // Explorer View Options
@@ -34,7 +35,8 @@ export interface DBSettings {
   enableQueryVariables: boolean;
   
   // Appearance
-  theme: "dark" | "light" | "blue" | "system";
+  theme: ThemeSetting;
+  editorColorScheme: EditorColorScheme;
   showTreeIndentGuides: boolean;
   compactMode: boolean;
   widescreenLayout: boolean;
@@ -131,6 +133,7 @@ const defaultSettings: Omit<DBSettings, "setSetting" | "resetSettings"> = {
   
   // Appearance
   theme: "dark",
+  editorColorScheme: "match",
   showTreeIndentGuides: true,
   compactMode: false,
   widescreenLayout: false,

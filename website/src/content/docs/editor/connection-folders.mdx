@@ -3,7 +3,7 @@ title: Connection folders
 description: Group servers into nested folders in the Database Explorer.
 section: editor
 order: 50
-updated: 2026-05-27
+updated: 2026-12-05
 ---
 
 import Callout from '../../../components/Callout.astro';
@@ -29,9 +29,9 @@ View-mode choice is not persisted across launches in v1; every app start default
 You can **drag and drop** connections and folders to reorganize the tree:
 
 - **Connections** — drag a connection row onto a folder to move it inside that folder, or onto the empty area at the bottom of the tree to move it back to root.
-- **Folders** — drag a folder onto another folder (or root) to reparent it.
+- **Folders** — drag a folder onto the middle of another folder (or root) to reparent it. Drop it on the **top or bottom edge** of another folder's row to place it before or after that folder instead; a line shows where it will land. Dropping next to a folder in a different parent moves it there too.
 
-Valid drop targets are highlighted with a dashed border when you hover over them. Dropping a folder onto itself or one of its descendants is blocked automatically (cycle detection).
+Valid drop targets are highlighted with a dashed border (nest) or an insertion line (reorder) when you hover over them. Dropping a folder onto itself or one of its descendants is blocked automatically (cycle detection).
 
 <Callout type="tip" title="Equivalent right-click actions">
 You can also use the right-click menu's **Move to folder…** option for any connection or folder — the picker shows your full folder tree and is also keyboard-accessible.
@@ -44,12 +44,23 @@ Right-click a folder for the full set of actions:
 - **Rename** — change the display name.
 - **New subfolder** — add a child folder.
 - **Move to folder…** — reparent (including back to root). QueryDen rejects any move that would form a cycle (a folder being its own ancestor).
+- **Move up / Move down** — change the folder's position among its siblings. The order is saved.
+- **Set colour…** — give the folder a colour (see below).
 - **Delete folder** — remove the folder. **Connections and subfolders inside it are reparented to the deleted folder's parent**, not deleted. So deleting `Production/EU` with two connections inside leaves those two connections directly under `Production`.
 
 The cascade-reparent behavior means **you can't accidentally lose connections by deleting a folder**. The connections are unaffected.
+
+## Folder colours
+
+**Set colour…** on a folder's right-click menu tints the folder icon and gives the connections inside it that colour (the sidebar stripe, the query-tab marker and the status-bar dot):
+
+- A connection **without its own colour** uses its folder's colour, or the nearest coloured parent folder's. Subfolders inherit the same way.
+- **New connections** created in a coloured folder default to the folder colour. In the connection dialog the **Folder** swatch selects this; picking any other swatch gives the connection its own colour.
+- Leave **Use this colour for the connections in this folder** ticked to switch connections that already have their own colour over to the folder's. Untick it to colour only the folder and connections that were already inheriting.
+- Pick the **no colour** swatch to clear the folder's colour. Its connections fall back to a parent folder's colour, or the default.
 
 ## Where is this stored?
 
 Folders are saved to `folders.json` in the QueryDen app data directory (e.g. `~/.local/share/com.queryden.app/` on Linux, equivalent per OS). The file is **encrypted with the machine-bound key** — the same scheme that protects `connections.json` and `query-history.json`. Copying the file to another machine won't reveal your folder tree.
 
-Folder membership for each connection is stored as a `folder_id` field inside `connections.json`. Older `connections.json` files without that field load cleanly (the missing field is treated as "no folder").
+Folder order and colour are stored with each folder in that file. Folder membership for each connection is stored as a `folder_id` field inside `connections.json`. Older `connections.json` files without that field load cleanly (the missing field is treated as "no folder").

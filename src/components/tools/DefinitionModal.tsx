@@ -2,10 +2,10 @@ import { useState, useEffect } from "react";
 import { Code2, Copy, CheckCircle, XCircle } from "lucide-react";
 import "../editor/monacoSetup";
 import Editor from "@monaco-editor/react";
-import { defineMonacoThemes, resolveMonacoTheme } from "../../utils/monacoThemes";
+import { defineMonacoThemes } from "../../utils/monacoThemes";
 import { useConnections } from "../../contexts/useConnections";
 import { buildPgDdl } from "../../utils/pgDdl";
-import { useTheme } from "../../contexts/ThemeContext";
+import { useMonacoTheme } from "../../contexts/ThemeContext";
 import { Dialog } from "../ui/Dialog";
 import { Button } from "../ui/Button";
 
@@ -24,7 +24,7 @@ const PG_FAMILY = ["postgres", "supabase", "cockroach"];
 
 export function DefinitionModal({ isOpen, tableName, kind = "auto", connectionId, database, onClose }: DefinitionModalProps) {
   const { getDDL, activeConnection, selectedDatabase, ensureConnectionDb } = useConnections();
-  const { theme } = useTheme();
+  const monacoTheme = useMonacoTheme();
   const [ddl, setDdl] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [copyStatus, setCopyStatus] = useState<"copied" | "failed" | null>(null);
@@ -110,7 +110,7 @@ export function DefinitionModal({ isOpen, tableName, kind = "auto", connectionId
           <Editor
             height="100%"
             language="sql"
-            theme={resolveMonacoTheme(theme)}
+            theme={monacoTheme}
             beforeMount={defineMonacoThemes}
             value={ddl || `-- No DDL found or object does not exist.\n-- Make sure you include the schema name if applicable.`}
             options={{

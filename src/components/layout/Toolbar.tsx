@@ -3,6 +3,8 @@ import {
   ArrowRightLeft, CheckCircle, XCircle
 } from "lucide-react";
 import { useTheme } from "../../contexts/ThemeContext";
+import { isDarkTheme } from "../../config/themes";
+import { resolveConnectionColor } from "../../utils/folderTree";
 import { useConnections } from "../../contexts/useConnections";
 import { useKeymap } from "../../store/keymapStore";
 import { useState, useEffect } from "react";
@@ -38,7 +40,7 @@ const txButtonClass = (colorVar: string) =>
 
 export function Toolbar() {
   const { theme, toggleTheme } = useTheme();
-  const { activeConnection, selectedDatabase } = useConnections();
+  const { activeConnection, selectedDatabase, folders } = useConnections();
   const keymap = useKeymap();
   const [txActive, setTxActive] = useState(false);
   const [txIsolation, setTxIsolation] = useState("READ COMMITTED");
@@ -74,7 +76,7 @@ export function Toolbar() {
           <span className="text-xs text-[var(--neutral-11)]">Connection:</span>
           <div
             className="w-2 h-2 rounded-full"
-            style={{ backgroundColor: activeConnection?.color || "var(--accent-9)" }}
+            style={{ backgroundColor: activeConnection ? resolveConnectionColor(activeConnection, folders) : "var(--accent-9)" }}
           />
           <span className="text-sm font-medium">{activeConnection?.name || "Not connected"}</span>
         </div>
@@ -203,8 +205,8 @@ export function Toolbar() {
           size="sm"
         />
         <IconButton
-          icon={theme === "dark" ? <Sun /> : <Moon />}
-          label={`Toggle Theme (${theme === "dark" ? "Light" : "Dark"})`}
+          icon={isDarkTheme(theme) ? <Sun /> : <Moon />}
+          label={`Toggle Theme (${isDarkTheme(theme) ? "Light" : "Dark"})`}
           variant="ghost"
           size="sm"
           onClick={toggleTheme}

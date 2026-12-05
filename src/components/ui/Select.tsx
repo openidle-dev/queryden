@@ -2,7 +2,7 @@ import { forwardRef, useCallback, useEffect, useId, useLayoutEffect, useRef, use
 import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 import { cn } from "../../lib/cn";
-import { edgeEnabledIndex, nextEnabledIndex, placeListbox, typeaheadIndex, type ListboxPlacement } from "./selectLogic";
+import { edgeEnabledIndex, followActiveIndex, nextEnabledIndex, placeListbox, typeaheadIndex, type ListboxPlacement } from "./selectLogic";
 
 export interface SelectOption {
   label: string;
@@ -30,6 +30,8 @@ export interface SelectProps {
   id?: string;
   /** Optional class for the trigger. */
   className?: string;
+  /** Called each time the list opens, e.g. to refresh the options. */
+  onOpen?: () => void;
 }
 
 /** Typed characters within this window add to one type-to-select search. */
@@ -62,6 +64,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
     name,
     id,
     className,
+    onOpen,
   },
   ref
 ) {
@@ -93,7 +96,19 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
     setActive(startAt ?? (selectedIndex >= 0 && !options[selectedIndex].disabled ? selectedIndex : edgeEnabledIndex(options, "first")));
     setPlacement(null);
     setOpen(true);
+    onOpen?.();
   };
+
+  // Options can change while open (a refresh landing): keep the highlight on
+  // the same option rather than the same index, so Enter picks what is shown.
+  const previousOptions = useRef(options);
+  useLayoutEffect(() => {
+    const before = previousOptions.current;
+    previousOptions.current = options;
+    if (!open || before === options || active < 0) return;
+    const next = followActiveIndex(before, options, active);
+    if (next !== active) setActive(next);
+  }, [options, open, active]);
 
   const close = (refocus = true) => {
     setOpen(false);
