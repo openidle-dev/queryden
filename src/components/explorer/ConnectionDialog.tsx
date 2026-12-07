@@ -16,6 +16,7 @@ import { CONNECTION_COLOR_PRESETS, DEFAULT_CONNECTION_COLOR } from "../../config
 import { effectiveFolderColor } from "../../utils/folderTree";
 import { filterProviders, getComingSoonCount } from "./filterProviders";
 import { invokeCmd } from "../../lib/ipc";
+import { getDefaultDatabase } from "../../utils/sqlDialect";
 
 // Radix Select reserves the empty string, so root/manual options need sentinels.
 const ROOT_FOLDER = "__root__";
@@ -176,10 +177,7 @@ export function ConnectionDialog({ connection, onClose, defaultFolderId }: { con
       : 5432;
     let actualHost = formData.host || "localhost";
     let actualPort = parseInt(formData.port, 10) || defaultPort;
-    const database = formData.database
-      || (formData.type === "cockroach" ? "defaultdb"
-        : ["mysql", "mariadb"].includes(formData.type) ? "mysql"
-        : "postgres");
+    const database = formData.database.trim() ? formData.database : getDefaultDatabase(formData.type);
 
     // #46: If SSH tunneling is enabled, the target DB host is unreachable from
     // this machine — only the SSH gateway is. Mirror the production connect
@@ -282,7 +280,7 @@ export function ConnectionDialog({ connection, onClose, defaultFolderId }: { con
       type: formData.type,
       host: formData.host,
       port: parseInt(formData.port) || (formData.type === "postgres" ? 5432 : 3306),
-      database: formData.database,
+      database: formData.database.trim() ? formData.database : getDefaultDatabase(formData.type),
       username: formData.username,
       password: formData.password,
       filepath: formData.filepath,
@@ -479,7 +477,10 @@ export function ConnectionDialog({ connection, onClose, defaultFolderId }: { con
                           setFormData(prev => ({
                             ...prev,
                             type: p.id as any,
-                            port: p.defaultPort || ""
+                            port: p.defaultPort || "",
+                            database: !prev.database.trim() || prev.database === getDefaultDatabase(prev.type)
+                              ? getDefaultDatabase(p.id)
+                              : prev.database,
                           }));
                           setStep("details");
                         }}
@@ -515,7 +516,10 @@ export function ConnectionDialog({ connection, onClose, defaultFolderId }: { con
                           setFormData(prev => ({
                             ...prev,
                             type: p.id as any,
-                            port: p.defaultPort || ""
+                            port: p.defaultPort || "",
+                            database: !prev.database.trim() || prev.database === getDefaultDatabase(prev.type)
+                              ? getDefaultDatabase(p.id)
+                              : prev.database,
                           }));
                           setStep("details");
                         }}
@@ -760,8 +764,10 @@ export function ConnectionDialog({ connection, onClose, defaultFolderId }: { con
                             className="font-mono"
                             value={formData.database}
                             onChange={(e) => setFormData({ ...formData, database: e.target.value })}
-                            placeholder="database_name"
-                            required
+                            placeholder={getDefaultDatabase(formData.type) || "All databases"}
+                            hint={getDefaultDatabase(formData.type)
+                              ? `Optional. Defaults to ${getDefaultDatabase(formData.type)}; every database on the server is listed in the explorer.`
+                              : "Optional. Leave empty to connect to the server; every database is listed in the explorer."}
                           />
                         </>
                       )}

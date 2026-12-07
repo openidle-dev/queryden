@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo, type SetStateAction, type ReactNode } from "react";
-import { X, Play, Loader2, AlertCircle, Layers, ChevronDown, ChevronRight, Folder, Search, CheckCircle, Database, Clock, Table2, AlertTriangle, Info, Star, Download, FileCode, Globe, RefreshCw, Copy, Trash2, FileJson, Sheet, Bookmark, BookmarkPlus, Pencil, Save, Server } from "lucide-react";
+import { X, Play, Square, Loader2, AlertCircle, Layers, ChevronDown, ChevronRight, Folder, Search, CheckCircle, Database, Clock, Table2, AlertTriangle, Info, Star, Download, FileCode, Globe, RefreshCw, Copy, Trash2, FileJson, Sheet, Bookmark, BookmarkPlus, Pencil, Save, Server } from "lucide-react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { SavedQueryList } from "../explorer/SavedQueryList";
 import { GroupCheckbox } from "./GroupCheckbox";
@@ -39,6 +39,9 @@ import { isGridInternalKey } from "../../utils/resultSet";
 import { isMySqlLike, isSelectLike } from "../../utils/sqlDialect";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
+import { isServerLevelConnectError, runTargetsPerServer, type TargetOutcome } from "../../utils/multiQueryRun";
+import { logger } from "../../utils/logger";
+import { cancelSession, endSession, primaryRowSet, runInSession, toRowObjects, type SessionDb } from "../../lib/sqlSession";
 import { Select } from "../ui/Select";
 import { Menu, MenuItem, MenuLabel, MenuSeparator, MenuSub } from "../ui/Menu";
 
@@ -60,6 +63,15 @@ interface QueryResult {
 }
 
 type SelectedTarget = MultiQueryTarget;
+const CANCELLED_MESSAGE = "Cancelled by user.";
+const targetKey = (connectionId: string, database: string) => `${connectionId}\u0000${database}`;
+interface MultiQueryRun {
+  id: string;
+  nextSession: number;
+  cancelled: boolean;
+  settled: boolean;
+  active: Map<string, { db: SessionDb; sessionId: string }>;
+}
 type SidebarTab = "targets" | "saved";
 const GROUP_BY_LABELS: Record<NodeGroupBy, string> = { connection: "Server", database: "Database" };
 
@@ -69,6 +81,15 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("targets");
   const [nodeFilter, setNodeFilter] = useState("");
   const [selectedOnly, setSelectedOnly] = useState(false);
+  const [errorsOnly, setErrorsOnly] = useState(false);
+  const [serverErrors, setServerErrors] = useState<Record<string, string>>({});
+  const setServerError = (connId: string, message: string | null) => setServerErrors(prev => {
+    if (message === null ? !(connId in prev) : prev[connId] === message) return prev;
+    const next = { ...prev };
+    if (message === null) delete next[connId];
+    else next[connId] = message;
+    return next;
+  });
   const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
   // Template last used or saved; changing the selection afterwards marks it Modified.
   const [currentTemplateId, setCurrentTemplateId] = useState<string | null>(null);
@@ -126,6 +147,8 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
   }, []);
   const [statusDetailModal, setStatusDetailModal] = useState<QueryResult | null>(null);
+  const [errorCopied, setErrorCopied] = useState(false);
+  useEffect(() => setErrorCopied(false), [statusDetailModal]);
   const [hoveredStatus, setHoveredStatus] = useState<{ connId: string; db: string; result: QueryResult } | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number, y: number, row: any, col?: string } | null>(null);
   const gridRef = useRef<GridViewRef>(null);
@@ -192,7 +215,7 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
     setSelectedTargets([]); setExpandedConnections(new Set()); setAvailableDatabases({}); setLoadingDatabases(new Set()); setResults([]); setQuery(""); setError(null); setShowMerged(false);
     dbListRequestsRef.current = new Map();
     setSidebarTab("targets");
-    setNodeFilter(""); setSelectedOnly(false); setEditingTemplateId(null); setCurrentTemplateId(null); setTemplatesOpen(false); setExpandedDbGroups(new Set());
+    setNodeFilter(""); setSelectedOnly(false); setErrorsOnly(false); setServerErrors({}); setEditingTemplateId(null); setCurrentTemplateId(null); setTemplatesOpen(false); setExpandedDbGroups(new Set());
 
     void (async () => {
       await settingsReady;
@@ -268,7 +291,6 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
     const conn = connections.find(c => c.id === connId);
     if (!conn) return Promise.resolve([]);
 
-    const operation = selectionOperation.current;
     const requests = dbListRequestsRef.current;
     const request = (async () => {
       setLoadingDatabases(prev => new Set(prev).add(connId));
@@ -290,11 +312,14 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
             .filter(name => !["information_schema", "performance_schema", "mysql", "sys"].includes(name));
         }
         const list = dbs.length > 0 ? dbs : [conn.database].filter(Boolean);
-        if (requests === dbListRequestsRef.current) setAvailableDatabases(prev => ({ ...prev, [connId]: list }));
+        if (requests === dbListRequestsRef.current) {
+          setAvailableDatabases(prev => ({ ...prev, [connId]: list }));
+          setServerError(connId, null);
+        }
         return list;
       } catch (e) {
         requests.delete(connId);
-        if (operation === selectionOperation.current) setError(`Could not list databases for ${conn.name}: ${e instanceof Error ? e.message : String(e)}`);
+        if (requests === dbListRequestsRef.current) setServerError(connId, e instanceof Error ? e.message : String(e));
         return [conn.database].filter(Boolean);
       } finally {
         if (requests === dbListRequestsRef.current) setLoadingDatabases(prev => { const next = new Set(prev); next.delete(connId); return next; });
@@ -305,9 +330,33 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
   }, [connections, ensureConnectionDb]);
 
   const [isExecuting, setIsExecuting] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
+  const runRef = useRef<MultiQueryRun | null>(null);
+
+  const finishRunIfIdle = (run: MultiQueryRun) => {
+    if (runRef.current !== run || run.active.size > 0) return;
+    if (!run.cancelled && !run.settled) return;
+    setIsExecuting(false);
+    setIsCancelling(false);
+  };
+
+  const cancelExecution = () => {
+    const run = runRef.current;
+    if (!run || run.cancelled || run.settled) return;
+    run.cancelled = true;
+    setIsCancelling(true);
+    for (const { db, sessionId } of run.active.values()) {
+      cancelSession(db, sessionId).catch(e => logger.warn("Multi Query cancel failed:", e));
+    }
+    setResults(prev => prev.map(r => r.status === 'running' && !run.active.has(targetKey(r.connectionId, r.databaseName))
+      ? { ...r, status: 'error', error: CANCELLED_MESSAGE, duration: 0 } : r));
+    finishRunIfIdle(run);
+  };
 
   const executeQuery = async (queryText?: any, _statementInfo?: any) => {
     if (applyingTemplate.current) return;
+    const previousRun = runRef.current;
+    if (previousRun && !previousRun.cancelled && !previousRun.settled) return;
     if (selectedTargets.length === 0) { setError("Please select at least one database"); return; }
 
     // Determine what text to run. Pre-split `__runAll` payloads (already
@@ -328,6 +377,9 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
     if (preSplit && preSplit.length === 0) return;
 
     setError(null);
+    const run: MultiQueryRun = { id: Date.now().toString(36), nextSession: 0, cancelled: false, settled: false, active: new Map() };
+    runRef.current = run;
+    setIsCancelling(false);
     setIsExecuting(true);
 
     // Issue 1 FIX: Auto-expand connections that have selected targets
@@ -354,9 +406,17 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
     const isSelectQueryFor = (stmt: string, connType: string | undefined) =>
       isSelectLike(stmt, { hashComments: isMySqlLike(connType) });
 
-    const runTarget = async (target: SelectedTarget) => {
+    const updateTarget = (target: SelectedTarget, patch: Partial<QueryResult>) => {
+      if (runRef.current !== run) return;
+      setResults(prev => prev.map(r => (r.connectionId === target.connectionId && r.databaseName === target.database)
+        ? { ...r, ...patch } : r));
+    };
+    const failTarget = (target: SelectedTarget, error: string, duration: number) =>
+      updateTarget(target, { status: 'error', error, duration });
+
+    const runTarget = async (target: SelectedTarget): Promise<TargetOutcome> => {
       const conn = connections.find(c => c.id === target.connectionId);
-      if (!conn) return;
+      if (!conn) return null;
       const startTime = Date.now();
 
       // Split under this target's own dialect (see above). Statement
@@ -364,52 +424,79 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
       // stay aligned on mixed runs.
       const hashOpts = { hashComments: isMySqlLike(conn.type) };
       const targetStatements = preSplit ?? splitStatements(queryToRun, hashOpts).map(s => s.text);
-      if (targetStatements.length === 0) return;
+      if (targetStatements.length === 0) return null;
+      if (run.cancelled) return null;
 
+      let db: Awaited<ReturnType<typeof ensureConnectionDb>>["db"];
       try {
         // Same connection path as the editor: SSH tunnel, vault credentials,
         // IPv6 hosts and the per-database handle cache.
-        const { db } = await ensureConnectionDb(conn.id, target.database);
+        ({ db } = await ensureConnectionDb(conn.id, target.database));
+      } catch (err: any) {
+        if (run.cancelled) return null;
+        const message = err?.message || String(err);
+        failTarget(target, message, Date.now() - startTime);
+        if (!isServerLevelConnectError(message)) return null;
+        setServerError(conn.id, message);
+        return { serverUnreachable: message };
+      }
+      setServerError(conn.id, null);
+      if (run.cancelled) return null;
 
-        let lastRows: any[] = [];
+      const key = targetKey(target.connectionId, target.database);
+      const session = { db: db as SessionDb, sessionId: `multi-query-${run.id}-${run.nextSession++}` };
+      run.active.set(key, session);
+      let completed = 0;
+      try {
+        let lastRows: Record<string, unknown>[] = [];
         let lastCols: string[] = [];
         let totalAffected = 0;
 
         for (const stmt of targetStatements) {
+          if (run.cancelled) throw new Error(CANCELLED_MESSAGE);
+          const out = await runInSession(session.db, session.sessionId, stmt);
           if (isSelectQueryFor(stmt, conn.type)) {
-            const rows = await db.select(stmt) as any[];
+            const rowSet = primaryRowSet(out);
+            const { rows, columns } = rowSet ? toRowObjects(rowSet) : { rows: [], columns: [] };
             lastRows = rows;
-            lastCols = rows.length > 0 ? Object.keys(rows[0]) : [];
+            lastCols = columns;
             totalAffected += rows.length;
           } else {
-            const result = await db.execute(stmt);
-            totalAffected += (result.rowsAffected || 0);
+            totalAffected += out.results.reduce((sum, r) => sum + r.rowsAffected, 0);
           }
+          completed++;
         }
 
-        setResults(prev => prev.map(r => (r.connectionId === target.connectionId && r.databaseName === target.database)
-          ? {
-              ...r,
-              status: 'done',
-              rows: lastRows,
-              columns: lastCols,
-              rowsAffected: totalAffected,
-              duration: Date.now() - startTime
-            } : r));
+        updateTarget(target, {
+          status: 'done',
+          rows: lastRows,
+          columns: lastCols,
+          rowsAffected: totalAffected,
+          duration: Date.now() - startTime,
+        });
       } catch (err: any) {
-        setResults(prev => prev.map(r => (r.connectionId === target.connectionId && r.databaseName === target.database)
-          ? { ...r, status: 'error', error: err?.message || String(err), duration: Date.now() - startTime } : r));
+        const cancelledMessage = completed > 0
+          ? `Cancelled by user after ${completed} of ${targetStatements.length} statements had run.`
+          : CANCELLED_MESSAGE;
+        failTarget(target, run.cancelled ? cancelledMessage : err?.message || String(err), Date.now() - startTime);
+      } finally {
+        run.active.delete(key);
+        endSession(session.db, session.sessionId).catch(() => undefined);
+        finishRunIfIdle(run);
       }
+      return null;
     };
 
-    // Run targets concurrently, a few at a time, instead of strictly one after
-    // another: 8 databases no longer take 8x the slowest round trip.
-    const queue = [...selectedTargets];
-    const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
-      for (let next = queue.shift(); next; next = queue.shift()) await runTarget(next);
+    // One database per server connects first; if the server itself is
+    // unreachable its other databases are skipped instead of each waiting out
+    // the pool timeout, and other servers keep running.
+    await runTargetsPerServer(selectedTargets, runTarget, (target, reason) => {
+      if (run.cancelled) return;
+      const name = connections.find(c => c.id === target.connectionId)?.name ?? target.connectionId;
+      failTarget(target, `Skipped: ${name} is unreachable (${reason})`, 0);
     });
-    await Promise.all(workers);
-    setIsExecuting(false);
+    run.settled = true;
+    finishRunIfIdle(run);
   };
 
   const getTargetStatus = (connId: string, db: string) => results.find(r => r.connectionId === connId && r.databaseName === db)?.status;
@@ -417,10 +504,19 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
   const getSelectedCount = (connId: string) => selectedTargets.filter(t => t.connectionId === connId).length;
   const isTargetSelected = (connId: string, db: string) => selectedTargets.some(t => t.connectionId === connId && t.database === db);
 
-  const filterActive = nodeFilter.trim() !== "" || selectedOnly;
+  const failedTargets = useMemo(
+    () => results.filter(r => r.error).map(r => ({ connectionId: r.connectionId, database: r.databaseName })),
+    [results],
+  );
+  const showErrorsOnly = errorsOnly && failedTargets.length > 0;
+  const filterActive = nodeFilter.trim() !== "" || selectedOnly || showErrorsOnly;
   const visibleNodes = useMemo(
-    () => filterConnectionNodes(connections, availableDatabases, selectedTargets, { query: nodeFilter, selectedOnly }),
-    [connections, availableDatabases, selectedTargets, nodeFilter, selectedOnly],
+    () => filterConnectionNodes(connections, availableDatabases, selectedTargets, {
+      query: nodeFilter,
+      selectedOnly,
+      failed: showErrorsOnly ? failedTargets : undefined,
+    }),
+    [connections, availableDatabases, selectedTargets, nodeFilter, selectedOnly, showErrorsOnly, failedTargets],
   );
   const visibleTargets = useMemo(
     () => visibleNodes.flatMap(n => n.databases.map(database => ({ connectionId: n.connectionId, database }))),
@@ -778,23 +874,28 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
         }`}
       >
         <GroupCheckbox state={selected ? "all" : "none"} size="sm" label={`Select ${connectionById.get(connId)?.name ?? connId} / ${db}`} onChange={() => toggleTarget(connId, db)} />
-        {result && <button type="button" aria-label={`Open result details for ${connectionById.get(connId)?.name ?? connId} / ${db}`} onClick={() => setStatusDetailModal(result)}
-          onMouseEnter={() => { if (status) setHoveredStatus({ connId, db, result }); }} onMouseLeave={() => setHoveredStatus(null)}>
-          {status === "running" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : status === "error" ? <AlertCircle className="w-3.5 h-3.5" /> : <CheckCircle className="w-3.5 h-3.5" />}
-        </button>}
         {icon}
         <div className="flex-1 min-w-0">
           <span className="text-[11px] truncate block font-medium">{label}</span>
-          {subtitle && <span className="text-[9px] text-[var(--neutral-11)] truncate block">{subtitle}</span>}
+          {subtitle && (serverErrors[connId]
+            ? <span className="text-[9px] text-[var(--danger-11)] truncate block" title={serverErrors[connId]}>{serverErrors[connId]}</span>
+            : <span className="text-[9px] text-[var(--neutral-11)] truncate block">{subtitle}</span>)}
         </div>
-        {status && (
-          <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold cursor-pointer hover:scale-105 transition-transform ${
-            status === 'done' ? "bg-[var(--success-3)] text-[var(--success-11)]" :
-            status === 'error' ? "bg-[var(--danger-3)] text-[var(--danger-11)]" :
-            "bg-[var(--warning-3)] text-[var(--warning-11)]"
-          }`}>
+        {status && result && (
+          <button
+            type="button"
+            onClick={() => setStatusDetailModal(result)}
+            onMouseEnter={() => setHoveredStatus({ connId, db, result })}
+            onMouseLeave={() => setHoveredStatus(null)}
+            aria-label={`Show ${status} details for ${connectionById.get(connId)?.name ?? connId} / ${db}`}
+            className={`text-[9px] px-1.5 py-0.5 rounded font-bold hover:scale-105 transition-transform ${
+              status === 'done' ? "bg-[var(--success-3)] text-[var(--success-11)]" :
+              status === 'error' ? "bg-[var(--danger-3)] text-[var(--danger-11)]" :
+              "bg-[var(--warning-3)] text-[var(--warning-11)]"
+            }`}
+          >
             {status}
-          </span>
+          </button>
         )}
       </div>
     );
@@ -806,7 +907,7 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
     // A filter shows its matches without needing each server expanded by hand.
     const isExp = !collapsedConnections.has(conn.id) && (expandedConnections.has(conn.id) || filterActive);
     const count = getSelectedCount(conn.id);
-    const total = (availableDatabases[conn.id] || [conn.database]).length;
+    const total = (availableDatabases[conn.id] || [conn.database].filter(Boolean)).length;
     return (
       <div key={conn.id} className="mb-2">
         <div className="flex items-center gap-2 px-2 py-2 rounded-lg hover:bg-[var(--neutral-4)] group bg-[var(--surface-panel)] border border-[var(--neutral-6)]">
@@ -822,7 +923,22 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
             <div className="flex-1 min-w-0">
               <span className="text-xs font-semibold truncate block">{conn.name}</span>
               <span className="text-[9px] text-[var(--neutral-11)] truncate block">{conn.type} • {conn.host}</span>
+              {serverErrors[conn.id] && !loadingDatabases.has(conn.id) && (
+                <span className="text-[9px] text-[var(--danger-11)] flex items-start gap-1 mt-0.5" title={serverErrors[conn.id]}>
+                  <AlertCircle className="w-3 h-3 shrink-0 mt-px" />
+                  <span className="line-clamp-2 break-words">{serverErrors[conn.id]}</span>
+                </span>
+              )}
             </div>
+            {serverErrors[conn.id] && !loadingDatabases.has(conn.id) && (
+              <IconButton
+                size="xs"
+                icon={<RefreshCw />}
+                label={`Retry connecting to ${conn.name}`}
+                title="Retry"
+                onClick={(e) => { e.preventDefault(); void fetchDatabases(conn.id); }}
+              />
+            )}
             {loadingDatabases.has(conn.id) && (
               <Loader2 className="w-3 h-3 animate-spin text-[var(--neutral-11)]" aria-label="Loading databases" />
             )}
@@ -872,14 +988,20 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
                 {results.length > 0 && (
                   <span className="flex items-center gap-1 text-[var(--success-11)] font-bold">
                     <CheckCircle className="w-3 h-3" />
-                    {results.filter(r => !r.error).length} successful
+                    {results.filter(r => r.status === 'done').length} successful
                   </span>
                 )}
-                {results.some(r => r.error) && (
-                  <span className="flex items-center gap-1 text-[var(--danger-11)] font-bold">
+                {failedTargets.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => { setSidebarTab("targets"); setErrorsOnly(v => !v); }}
+                    aria-pressed={showErrorsOnly}
+                    title={showErrorsOnly ? "Show all databases" : "Show only databases with errors"}
+                    className="flex items-center gap-1 text-[var(--danger-11)] font-bold hover:underline"
+                  >
                     <AlertCircle className="w-3 h-3" />
-                    {results.filter(r => r.error).length} errors
-                  </span>
+                    {failedTargets.length} errors
+                  </button>
                 )}
                 {isExecuting && (
                   <span className="flex items-center gap-1 text-[var(--warning-11)] animate-pulse">
@@ -1047,6 +1169,22 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
                       </button>
                     ))}
                   </div>
+                  {failedTargets.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setErrorsOnly(v => !v)}
+                      aria-pressed={showErrorsOnly}
+                      title={showErrorsOnly ? "Show all databases" : "Show only databases whose last run failed"}
+                      className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-semibold transition-colors ${
+                        showErrorsOnly
+                          ? "bg-[var(--danger-9)] border-[var(--danger-9)] text-white"
+                          : "border-[var(--danger-6)] text-[var(--danger-11)] hover:bg-[var(--danger-3)]"
+                      }`}
+                    >
+                      <AlertCircle className="w-3 h-3" />
+                      Errors ({failedTargets.length})
+                    </button>
+                  )}
                   <label className="flex items-center gap-1.5 text-[10px] text-[var(--neutral-11)] cursor-pointer select-none">
                     <input type="checkbox" checked={selectedOnly} onChange={(e) => setSelectedOnly(e.target.checked)} className="accent-[var(--accent-9)]" />
                     Selected only
@@ -1066,7 +1204,7 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
                 <div className="space-y-2">
                   {visibleNodes.length === 0 && (
                     <p className="text-center py-6 text-[11px] opacity-50">
-                      {connections.length === 0 ? "No connections yet." : selectedOnly && !nodeFilter.trim() ? "Nothing selected." : `No servers or databases match "${nodeFilter.trim()}".`}
+                      {connections.length === 0 ? "No connections yet." : nodeFilter.trim() ? `No servers or databases match "${nodeFilter.trim()}".` : showErrorsOnly ? "No databases with errors match these filters." : "Nothing selected."}
                     </p>
                   )}
                   {groupBy === "connection" && visibleNodes.map(renderConnectionNode)}
@@ -1148,6 +1286,18 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
                  >
                    {isExecuting ? `Executing SQL on ${selectedTargets.length} Nodes...` : `Execute SQL on ${selectedTargets.length} Nodes`}
                  </Button>
+                 {isExecuting && (
+                   <Button
+                     variant="destructive"
+                     size="md"
+                     onClick={cancelExecution}
+                     disabled={isCancelling}
+                     leftIcon={<Square className="w-3.5 h-3.5" fill="currentColor" />}
+                     title="Cancel the query on every database still running it"
+                   >
+                     {isCancelling ? "Cancelling…" : "Cancel"}
+                   </Button>
+                 )}
                  <Button
                    variant="secondary"
                    size="md"
@@ -1335,7 +1485,7 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
 
         {/* Tooltip for hovered status */}
         {hoveredStatus && (
-          <div className="absolute z-[200] bg-[var(--surface-overlay)] border border-[var(--neutral-6)] rounded-xl shadow-xl p-3 min-w-[200px] animate-in fade-in zoom-in-95 duration-200"
+          <div className="absolute z-[200] bg-[var(--surface-overlay)] border border-[var(--neutral-6)] rounded-xl shadow-xl p-3 min-w-[200px] max-w-[420px] pointer-events-none animate-in fade-in zoom-in-95 duration-200"
                style={{ bottom: 'auto', left: '22rem', top: '50%', transform: 'translateY(-50%)' }}>
             <div className="flex items-center gap-2 mb-2">
               {hoveredStatus.result.status === 'running' && <Loader2 className="w-4 h-4 text-[var(--warning-11)] animate-spin" />}
@@ -1354,7 +1504,7 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
                 </>
               )}
               {hoveredStatus.result.status === 'error' && (
-                <p className="text-[var(--danger-11)] flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> Click for details</p>
+                <p className="text-[var(--danger-11)] font-mono whitespace-pre-wrap break-words line-clamp-4">{hoveredStatus.result.error}</p>
               )}
             </div>
             <p className="text-[9px] text-[var(--neutral-11)] mt-2 pt-2 border-t border-[var(--neutral-6)]">Click for full details</p>
@@ -1443,20 +1593,18 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
               <div className="bg-[var(--danger-3)] rounded-xl p-4 border border-[var(--danger-6)]">
                 <h4 className="text-[11px] font-bold text-[var(--danger-11)] uppercase tracking-wider mb-3 flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4" /> Error Details
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="ml-auto normal-case tracking-normal"
+                    onClick={() => {
+                      navigator.clipboard.writeText(statusDetailModal.error ?? "").then(() => setErrorCopied(true), (e) => logger.error("Copy error failed:", e));
+                    }}
+                  >
+                    <Copy className="w-3.5 h-3.5" /> {errorCopied ? "Copied" : "Copy"}
+                  </Button>
                 </h4>
-                <div className="space-y-3">
-                  <div className="bg-[var(--danger-3)] rounded-lg p-3 border border-[var(--danger-6)]">
-                    <span className="text-[10px] text-[var(--danger-11)] opacity-60 block mb-1">Error Message</span>
-                    <pre className="text-xs font-mono text-[var(--danger-11)] whitespace-pre-wrap">{statusDetailModal.error}</pre>
-                  </div>
-                  {/* Check for additional error properties like stack trace */}
-                  {(statusDetailModal.error as any)?.stack && (
-                    <div className="bg-[var(--danger-3)] rounded-lg p-3 border border-[var(--danger-6)]">
-                      <span className="text-[10px] text-[var(--danger-11)] opacity-60 block mb-1">Stack Trace</span>
-                      <pre className="text-[10px] font-mono text-[var(--danger-11)] opacity-80 whitespace-pre-wrap max-h-32 overflow-y-auto">{(statusDetailModal.error as any).stack}</pre>
-                    </div>
-                  )}
-                </div>
+                <pre className="text-xs font-mono text-[var(--danger-11)] whitespace-pre-wrap break-words max-h-[45vh] overflow-y-auto select-text bg-[var(--danger-3)] rounded-lg p-3 border border-[var(--danger-6)]">{statusDetailModal.error}</pre>
               </div>
             )}
 

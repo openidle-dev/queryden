@@ -16,13 +16,15 @@ Open **Settings → Auto Save** (`Ctrl+Alt+S`) and toggle **Enable auto-save** o
 
 The **Save interval** controls how many seconds of inactivity trigger a write. The default is 30 seconds; the minimum is 5, the maximum is 300 (5 minutes).
 
-<Callout type="info" title="No file picker needed">
-Auto-save files go to a dedicated `auto-save/` subdirectory inside QueryDen's app data folder. They are not saved inside your project or a location you choose — the app data directory is guaranteed writable and stays out of your way.
-</Callout>
-
 ## Where files are written
 
-The app data directory location depends on your operating system:
+By default, auto-save files go to an `auto-save/` subdirectory inside QueryDen's app data folder. To use another folder — any drive or path, such as `C:\goodx\dbscripts` — click **Browse** next to **Save directory** and pick it. Choosing it in the picker grants QueryDen write access to that folder and its subfolders, and the grant is kept across restarts. **Reset** returns to the default.
+
+<Callout type="info" title="Folder can only be set with Browse">
+The path field is read-only: access is granted only to folders you pick in the system dialog. If you set a folder in an older version and see "no write access to the auto-save folder", choose it again with **Browse** once.
+</Callout>
+
+The default app data directory depends on your operating system:
 
 | OS | Path |
 |----|------|

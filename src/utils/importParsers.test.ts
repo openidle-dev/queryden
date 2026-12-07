@@ -71,3 +71,70 @@ describe("importParsers — DataGrip driver-only sources", () => {
     expect(result.connections[0].database).toBe("shop");
   });
 });
+
+describe("importParsers — pgAdmin servers.json", () => {
+  const pgAdminExport = JSON.stringify({
+    Servers: {
+      "1": {
+        Name: "Aditivi",
+        Group: "Servers",
+        Host: "127.0.0.1",
+        Port: 6077,
+        MaintenanceDB: "postgres",
+        Username: "keenan",
+        DBRestrictionType: "databases",
+        UseSSHTunnel: 0,
+        TunnelPort: "22",
+        TunnelAuthentication: 0,
+        ConnectionParameters: { sslmode: "prefer", connect_timeout: 10 },
+        Tags: [],
+      },
+      "2": {
+        Name: "Behind bastion",
+        Host: "10.0.0.5",
+        Port: 5432,
+        MaintenanceDB: "app",
+        Username: "app",
+        UseSSHTunnel: 1,
+        TunnelHost: "bastion.example.com",
+        TunnelPort: "2222",
+        TunnelUsername: "ops",
+        TunnelAuthentication: 1,
+        TunnelIdentityFile: "/home/ops/.ssh/id_ed25519",
+      },
+    },
+  });
+
+  it("imports servers keyed by id, as pgAdmin writes them", () => {
+    const result = parseImport(pgAdminExport);
+    expect(result.source).toBe("pgAdmin");
+    expect(result.connections).toHaveLength(2);
+    expect(result.connections[0]).toMatchObject({
+      name: "Aditivi",
+      db_type: "postgres",
+      host: "127.0.0.1",
+      port: 6077,
+      database: "postgres",
+      is_vault: true,
+    });
+    expect(result.vaultCredentials[0]).toMatchObject({ username: "keenan", password: null });
+    expect(result.connections[0].ssh_enabled).toBeFalsy();
+  });
+
+  it("keeps the SSH tunnel settings", () => {
+    const tunnelled = parseImport(pgAdminExport).connections[1];
+    expect(tunnelled).toMatchObject({
+      database: "app",
+      ssh_enabled: true,
+      ssh_host: "bastion.example.com",
+      ssh_port: 2222,
+      ssh_username: "ops",
+      ssh_key_path: "/home/ops/.ssh/id_ed25519",
+    });
+  });
+
+  it("still accepts a list of servers", () => {
+    const result = parseImport(JSON.stringify({ Servers: [{ Name: "Listed", Host: "h", Port: 5433, Username: "u" }] }));
+    expect(result.connections[0]).toMatchObject({ name: "Listed", host: "h", port: 5433, database: "postgres" });
+  });
+});

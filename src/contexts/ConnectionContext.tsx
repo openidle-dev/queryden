@@ -4,7 +4,7 @@ import { descendantFolderIds, effectiveFolderColor, reorderFolder as reorderFold
 import { useSettings } from "../store/settingsStore";
 import { getDefaultDatabaseName } from "../config/app";
 import { quoteIdentifier } from "../utils/sqlSecurity";
-import { getDefaultPort } from "../utils/sqlDialect";
+import { getDefaultDatabase, getDefaultPort } from "../utils/sqlDialect";
 import { fetchSchemaItems } from "../utils/schemaFetch";
 import {
   buildCopyInsertSql,
@@ -944,7 +944,8 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
   };
 
   const refreshSchemaFor = async (connId: string, database?: string) => {
-    const dbName = database || connections.find((c) => c.id === connId)?.database;
+    const target = connections.find((c) => c.id === connId);
+    const dbName = database || target?.database || getDefaultDatabase(target?.type);
     const key = `${connId}::${dbName}`;
     schemaCacheRef.current.delete(key);
     schemaPendingRef.current.delete(key);
@@ -961,14 +962,12 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     try {
       const Database = (await import("@tauri-apps/plugin-sql")).default;
       let connectionString = "";
-      const targetDb = databaseName || conn.database;
+      // No database on the connection: PostgreSQL opens its default database;
+      // MySQL/MariaDB connect to the server alone and list every database.
+      const targetDb = databaseName || conn.database || getDefaultDatabase(conn.type);
 
       // Resolve credentials - check for override first (passed directly when user selects profile)
       const { username, password } = await resolveConnectionCredentials(conn, overrideVaultCredential);
-
-      // URL encode credentials to handle special characters in passwords/usernames
-      const encodedUser = encodeURIComponent(username);
-      const encodedPass = encodeURIComponent(password);
 
       let actualHost = conn.host || "localhost";
       let actualPort = conn.port || getDefaultPort(conn.type);
@@ -992,10 +991,15 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
 
       if (conn.type === "sqlite") {
         connectionString = `sqlite:${conn.filepath || getDefaultDatabaseName()}`;
-      } else if (["postgres", "supabase", "cockroach"].includes(conn.type)) {
-        connectionString = `postgres://${encodedUser}:${encodedPass}@${actualHost}:${actualPort}/${targetDb}`;
-      } else if (["mysql", "mariadb"].includes(conn.type)) {
-        connectionString = `mysql://${encodedUser}:${encodedPass}@${actualHost}:${actualPort}/${targetDb}`;
+      } else if (["postgres", "supabase", "cockroach", "mysql", "mariadb"].includes(conn.type)) {
+        connectionString = buildConnectionString({
+          type: conn.type,
+          host: actualHost,
+          port: actualPort,
+          database: targetDb,
+          username,
+          password,
+        });
       }
 
       const db = await Database.load(connectionString);
@@ -1019,7 +1023,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       // the active connection through a ref that React updates only on the
       // next render, so a bare call here would write to the previous one.
       const knownDatabases = sessionsRef.current[conn.id]?.databases;
-      patchSession(conn.id, { selectedDatabase: targetDb });
+      patchSession(conn.id, { selectedDatabase: targetDb || null });
       await loadServerObjects(conn, db, { includeDatabases: needsDatabaseList(databaseName, knownDatabases) });
     } catch (error: any) {
       console.error("Connection failed:", error);
@@ -1133,7 +1137,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     if (!conn) {
       throw new Error("Connection not found. It may have been deleted — re-add it in the Database Explorer.");
     }
-    const targetDb = database || conn.database;
+    const targetDb = database || conn.database || getDefaultDatabase(conn.type);
 
     // Resolve credentials + effective TCP endpoint first: the CLI/psql path
     // needs them even on a cache hit, and the tunnel must be up before use.
@@ -1313,7 +1317,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
   const ensureSchemaFor = async (connId: string, database?: string): Promise<SchemaItems | null> => {
     const conn = connections.find((c) => c.id === connId);
     if (!conn) return null;
-    const dbName = database || conn.database;
+    const dbName = database || conn.database || getDefaultDatabase(conn.type);
     const key = `${connId}::${dbName}`;
 
     const hit = schemaCacheRef.current.get(key);

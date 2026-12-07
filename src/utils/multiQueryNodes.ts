@@ -138,6 +138,7 @@ export interface ConnectionNode {
 export interface NodeFilter {
   query: string;
   selectedOnly: boolean;
+  failed?: readonly MultiQueryTarget[];
 }
 
 /**
@@ -163,7 +164,11 @@ export function filterConnectionNodes(
       conn.type.toLowerCase().includes(needle);
     let databases = connMatches ? [...all] : all.filter((db) => db.toLowerCase().includes(needle));
     if (filter.selectedOnly) databases = databases.filter((db) => isTargetIn(selected, conn.id, db));
-    const hidden = (needle && !connMatches) || filter.selectedOnly;
+    if (filter.failed) {
+      const failed = filter.failed;
+      databases = databases.filter((db) => isTargetIn(failed, conn.id, db));
+    }
+    const hidden = (needle && !connMatches) || filter.selectedOnly || filter.failed !== undefined;
     if (hidden && databases.length === 0) continue;
     nodes.push({ connectionId: conn.id, databases });
   }
