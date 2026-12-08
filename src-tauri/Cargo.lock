@@ -5551,6 +5551,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "indexmap 2.14.0",
+ "libsqlite3-sys",
  "log",
  "rust_decimal",
  "serde",

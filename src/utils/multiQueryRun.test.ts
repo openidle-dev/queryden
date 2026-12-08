@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isServerLevelConnectError, runTargetsPerServer, type TargetOutcome } from "./multiQueryRun";
+import { cancelUntilDelivered, isServerLevelConnectError, runTargetsPerServer, type TargetOutcome } from "./multiQueryRun";
 
 const t = (connectionId: string, database: string) => ({ connectionId, database });
 
@@ -91,5 +91,37 @@ describe("runTargetsPerServer", () => {
       4,
     );
     expect(peak).toBeLessThanOrEqual(4);
+  });
+
+  it("skips a server's queued targets once a later target finds the server unreachable", async () => {
+    const ran: string[] = [];
+    const skipped: string[] = [];
+    await runTargetsPerServer(
+      [t("s", "probe"), t("s", "dies"), t("s", "queued1"), t("s", "queued2"), t("o", "other")],
+      async (target): Promise<TargetOutcome> => {
+        ran.push(`${target.connectionId}/${target.database}`);
+        return target.database === "dies" ? { serverUnreachable: "connection refused" } : null;
+      },
+      (target, reason) => skipped.push(`${target.database}: ${reason}`),
+      1,
+    );
+    expect(ran.sort()).toEqual(["o/other", "s/dies", "s/probe"]);
+    expect(skipped).toEqual(["queued1: connection refused", "queued2: connection refused"]);
+  });
+});
+
+describe("cancelUntilDelivered", () => {
+  it("resends a cancel the native side dropped because the session was not open yet", async () => {
+    const answers = [false, false, true];
+    let sent = 0;
+    await cancelUntilDelivered(async () => answers[sent++], () => true, 0);
+    expect(sent).toBe(3);
+  });
+
+  it("stops resending once the target is no longer running", async () => {
+    let sent = 0;
+    let running = true;
+    await cancelUntilDelivered(async () => { sent++; running = false; return false; }, () => running, 0);
+    expect(sent).toBe(1);
   });
 });

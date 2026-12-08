@@ -62,7 +62,7 @@ pub(crate) async fn close(
 ) -> Result<bool, crate::Error> {
     // Editor sessions ride on these pools' servers; drop them with the pool.
     {
-        let mut open = sessions.0.lock().await;
+        let mut open = sessions.open.lock().await;
         match &db {
             Some(db) => open.retain(|(session_db, _), _| session_db != db),
             None => open.clear(),
@@ -130,11 +130,11 @@ pub(crate) async fn run(
     time_zone: Option<String>,
 ) -> Result<RunOutput, crate::Error> {
     let key = (db.clone(), session);
-    let mut existing = sessions.0.lock().await.get(&key).cloned();
+    let mut existing = sessions.open.lock().await.get(&key).cloned();
     let mut reconnected = false;
     if let Some(s) = &existing {
         if !s.is_alive(session::IDLE_PING_AFTER).await {
-            sessions.0.lock().await.remove(&key);
+            sessions.open.lock().await.remove(&key);
             existing = None;
             reconnected = true;
         }
@@ -149,14 +149,25 @@ pub(crate) async fn run(
                 .get(&db)
                 .cloned()
                 .ok_or_else(|| Error::DatabaseNotLoaded(db.clone()))?;
-            let opened = pool.open_session(time_zone.as_deref()).await?;
-            sessions
-                .0
-                .lock()
-                .await
-                .entry(key.clone())
-                .or_insert_with(|| std::sync::Arc::new(opened))
-                .clone()
+            sessions.begin_opening(&key);
+            let opened = match pool.open_session(time_zone.as_deref()).await {
+                Ok(opened) => opened,
+                Err(e) => {
+                    sessions.finish_opening(&key);
+                    return Err(Error::SessionOpen(match e {
+                        Error::Sql(e) => session::describe_error(&e),
+                        other => other.to_string(),
+                    }));
+                }
+            };
+            let mut open = sessions.open.lock().await;
+            let active = open.entry(key.clone()).or_insert_with(|| std::sync::Arc::new(opened)).clone();
+            let cancelled = sessions.finish_opening(&key);
+            drop(open);
+            if cancelled {
+                return Err(Error::Query(session::CANCELLED_WHILE_OPENING.to_string()));
+            }
+            active
         }
     };
 
@@ -174,7 +185,7 @@ pub(crate) async fn run(
             }
             message.push_str(&session::describe_error(&e));
             if session::is_connection_lost(&e) {
-                sessions.0.lock().await.remove(&key);
+                sessions.open.lock().await.remove(&key);
                 message.push_str("\n(The connection was lost; the next run reconnects. Any open transaction was rolled back.)");
             }
             Err(Error::Query(message))
@@ -191,13 +202,18 @@ pub(crate) async fn cancel(
     db: String,
     session: String,
 ) -> Result<bool, crate::Error> {
-    let Some(backend_id) = sessions
-        .0
-        .lock()
-        .await
-        .get(&(db.clone(), session))
-        .and_then(|s| s.backend_id)
-    else {
+    let key = (db.clone(), session);
+    let active = {
+        let open = sessions.open.lock().await;
+        match open.get(&key) {
+            Some(active) => active.clone(),
+            None => return Ok(sessions.cancel_opening(&key)),
+        }
+    };
+    if active.interrupt_locally() {
+        return Ok(true);
+    }
+    let Some(backend_id) = active.backend_id else {
         return Ok(false);
     };
     let pool = db_instances.0.read().await.get(&db).cloned();
@@ -215,5 +231,5 @@ pub(crate) async fn end_session(
     db: String,
     session: String,
 ) -> Result<bool, crate::Error> {
-    Ok(sessions.0.lock().await.remove(&(db, session)).is_some())
+    Ok(sessions.open.lock().await.remove(&(db, session)).is_some())
 }

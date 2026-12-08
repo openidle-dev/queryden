@@ -255,7 +255,7 @@ impl DbPool {
             #[cfg(feature = "sqlite")]
             DbPool::Sqlite(pool) => {
                 let conn = pool.acquire().await?.detach();
-                Session::new(SessionConn::Sqlite(conn), None)
+                Session::sqlite(conn).await?
             }
             #[cfg(not(any(feature = "sqlite", feature = "mysql", feature = "postgres")))]
             DbPool::None => return Err(crate::Error::InvalidDbUrl("no database driver enabled".into())),
@@ -263,7 +263,7 @@ impl DbPool {
     }
 
     /// Ask the server to cancel whatever `backend_id` is running, over a
-    /// separate pooled connection. Returns false where unsupported (SQLite).
+    /// separate pooled connection.
     pub(crate) async fn cancel_backend(&self, backend_id: i64) -> Result<bool, crate::Error> {
         Ok(match self {
             #[cfg(feature = "postgres")]

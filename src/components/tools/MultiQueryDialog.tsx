@@ -39,9 +39,9 @@ import { isGridInternalKey } from "../../utils/resultSet";
 import { isMySqlLike, isSelectLike } from "../../utils/sqlDialect";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
-import { isServerLevelConnectError, runTargetsPerServer, type TargetOutcome } from "../../utils/multiQueryRun";
+import { cancelUntilDelivered, isServerLevelConnectError, runTargetsPerServer, type TargetOutcome } from "../../utils/multiQueryRun";
 import { logger } from "../../utils/logger";
-import { cancelSession, endSession, primaryRowSet, runInSession, toRowObjects, type SessionDb } from "../../lib/sqlSession";
+import { cancelSession, endSession, isSessionOpenError, primaryRowSet, runInSession, toRowObjects, type SessionDb } from "../../lib/sqlSession";
 import { Select } from "../ui/Select";
 import { Menu, MenuItem, MenuLabel, MenuSeparator, MenuSub } from "../ui/Menu";
 
@@ -279,15 +279,16 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
   // In-flight/finished database-list requests per connection, so Select All,
   // expanding a node and the per-connection checkbox share one request.
   const dbListRequestsRef = useRef(new Map<string, Promise<string[]>>());
+  const settledDbListRequests = useRef(new WeakSet<Promise<string[]>>());
 
   /**
    * Every database on a connection, fetched through `ensureConnectionDb` —
    * the same path the editor uses, so SSH tunnels, vault credentials and
    * IPv6 hosts work. A failed request is not cached, so it can be retried.
    */
-  const fetchDatabases = useCallback((connId: string): Promise<string[]> => {
+  const fetchDatabases = useCallback((connId: string, forceRefresh = false): Promise<string[]> => {
     const pending = dbListRequestsRef.current.get(connId);
-    if (pending) return pending;
+    if (pending && !(forceRefresh && settledDbListRequests.current.has(pending))) return pending;
     const conn = connections.find(c => c.id === connId);
     if (!conn) return Promise.resolve([]);
 
@@ -325,6 +326,7 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
         if (requests === dbListRequestsRef.current) setLoadingDatabases(prev => { const next = new Set(prev); next.delete(connId); return next; });
       }
     })();
+    void request.finally(() => settledDbListRequests.current.add(request));
     dbListRequestsRef.current.set(connId, request);
     return request;
   }, [connections, ensureConnectionDb]);
@@ -345,8 +347,11 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
     if (!run || run.cancelled || run.settled) return;
     run.cancelled = true;
     setIsCancelling(true);
-    for (const { db, sessionId } of run.active.values()) {
-      cancelSession(db, sessionId).catch(e => logger.warn("Multi Query cancel failed:", e));
+    for (const [key, session] of run.active) {
+      cancelUntilDelivered(
+        () => cancelSession(session.db, session.sessionId),
+        () => run.active.get(key) === session,
+      ).catch(e => logger.warn("Multi Query cancel failed:", e));
     }
     setResults(prev => prev.map(r => r.status === 'running' && !run.active.has(targetKey(r.connectionId, r.databaseName))
       ? { ...r, status: 'error', error: CANCELLED_MESSAGE, duration: 0 } : r));
@@ -440,13 +445,14 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
         setServerError(conn.id, message);
         return { serverUnreachable: message };
       }
+      if (run.cancelled || runRef.current !== run) return null;
       setServerError(conn.id, null);
-      if (run.cancelled) return null;
 
       const key = targetKey(target.connectionId, target.database);
       const session = { db: db as SessionDb, sessionId: `multi-query-${run.id}-${run.nextSession++}` };
       run.active.set(key, session);
       let completed = 0;
+      let outcome: TargetOutcome = null;
       try {
         let lastRows: Record<string, unknown>[] = [];
         let lastCols: string[] = [];
@@ -478,13 +484,18 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
         const cancelledMessage = completed > 0
           ? `Cancelled by user after ${completed} of ${targetStatements.length} statements had run.`
           : CANCELLED_MESSAGE;
-        failTarget(target, run.cancelled ? cancelledMessage : err?.message || String(err), Date.now() - startTime);
+        const message: string = err?.message || String(err);
+        failTarget(target, run.cancelled ? cancelledMessage : message, Date.now() - startTime);
+        if (!run.cancelled && isSessionOpenError(message) && isServerLevelConnectError(message)) {
+          if (runRef.current === run) setServerError(conn.id, message);
+          outcome = { serverUnreachable: message };
+        }
       } finally {
         run.active.delete(key);
         endSession(session.db, session.sessionId).catch(() => undefined);
         finishRunIfIdle(run);
       }
-      return null;
+      return outcome;
     };
 
     // One database per server connects first; if the server itself is
@@ -936,7 +947,7 @@ export function MultiQueryDialog({ isOpen, onClose }: MultiQueryDialogProps) {
                 icon={<RefreshCw />}
                 label={`Retry connecting to ${conn.name}`}
                 title="Retry"
-                onClick={(e) => { e.preventDefault(); void fetchDatabases(conn.id); }}
+                onClick={(e) => { e.preventDefault(); void fetchDatabases(conn.id, true); }}
               />
             )}
             {loadingDatabases.has(conn.id) && (

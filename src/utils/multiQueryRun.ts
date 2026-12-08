@@ -46,12 +46,32 @@ export async function runTargetsPerServer<T extends MultiQueryTarget>(
   }
   await Promise.all(
     [...byServer.values()].map(async ([probe, ...rest]) => {
-      const outcome = await limit(() => run(probe));
-      if (outcome) {
-        for (const target of rest) skip(target, outcome.serverUnreachable);
+      let unreachable: string | null = null;
+      const attempt = async (target: T) => {
+        if (unreachable !== null) {
+          skip(target, unreachable);
+          return;
+        }
+        const outcome = await run(target);
+        if (outcome && unreachable === null) unreachable = outcome.serverUnreachable;
+      };
+      await limit(() => attempt(probe));
+      if (unreachable !== null) {
+        for (const target of rest) skip(target, unreachable);
         return;
       }
-      await Promise.all(rest.map((target) => limit(() => run(target))));
+      await Promise.all(rest.map((target) => limit(() => attempt(target))));
     }),
   );
+}
+
+export async function cancelUntilDelivered(
+  cancel: () => Promise<boolean>,
+  stillRunning: () => boolean,
+  retryMs = 100,
+): Promise<void> {
+  while (stillRunning()) {
+    if (await cancel()) return;
+    await new Promise((resolve) => setTimeout(resolve, retryMs));
+  }
 }

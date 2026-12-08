@@ -156,13 +156,19 @@ export function filterConnectionNodes(
   const needle = filter.query.trim().toLowerCase();
   const nodes: ConnectionNode[] = [];
   for (const conn of connections) {
-    const all = listedDatabases[conn.id] ?? [conn.database].filter(Boolean);
+    const listed = listedDatabases[conn.id];
+    const all = listed ? [...listed] : [conn.database].filter(Boolean);
+    if (!listed && filter.failed) {
+      for (const t of filter.failed) {
+        if (t.connectionId === conn.id && !all.includes(t.database)) all.push(t.database);
+      }
+    }
     const connMatches =
       !needle ||
       conn.name.toLowerCase().includes(needle) ||
       (conn.host ?? "").toLowerCase().includes(needle) ||
       conn.type.toLowerCase().includes(needle);
-    let databases = connMatches ? [...all] : all.filter((db) => db.toLowerCase().includes(needle));
+    let databases = connMatches ? all : all.filter((db) => db.toLowerCase().includes(needle));
     if (filter.selectedOnly) databases = databases.filter((db) => isTargetIn(selected, conn.id, db));
     if (filter.failed) {
       const failed = filter.failed;

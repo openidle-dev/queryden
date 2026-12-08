@@ -940,23 +940,7 @@ pub fn import_connections_advanced(
         }
         "upsert" => {
             let existing = load_connections(app.clone(), vault_password.clone())?;
-            let mut result: Vec<StoredConnection> = existing.clone();
-            let mut updated_count = 0usize;
-            let mut imported_count = 0usize;
-
-            for new_conn in &sanitized {
-                let match_idx = result.iter().position(|c| c.host == new_conn.host && c.port == new_conn.port && c.database == new_conn.database);
-                if let Some(idx) = match_idx {
-                    let mut cloned = new_conn.clone();
-                    cloned.id = result[idx].id.clone();
-                    cloned.folder_id = result[idx].folder_id.clone();
-                    result[idx] = cloned;
-                    updated_count += 1;
-                } else {
-                    result.push(new_conn.clone());
-                    imported_count += 1;
-                }
-            }
+            let (result, imported_count, updated_count) = upsert_connections(existing, &sanitized);
 
             let encrypted = encrypt_connection_fields(result.clone(), vault_password.as_deref(), &dir)?;
             write_connection_data(&dir, encrypted)?;
@@ -994,6 +978,43 @@ pub fn import_connections_advanced(
         vault_credentials: vault_creds,
         folders,
     })
+}
+
+fn upsert_connections(existing: Vec<StoredConnection>, incoming: &[StoredConnection]) -> (Vec<StoredConnection>, usize, usize) {
+    let existing_len = existing.len();
+    let mut result = existing;
+    let mut replaced = vec![false; existing_len];
+    let mut ids: std::collections::HashSet<String> = result.iter().map(|c| c.id.clone()).collect();
+    let mut imported = 0usize;
+    let mut updated = 0usize;
+
+    for new_conn in incoming {
+        let match_idx = (0..existing_len).find(|&i| {
+            !replaced[i]
+                && result[i].host == new_conn.host
+                && result[i].port == new_conn.port
+                && result[i].database == new_conn.database
+        });
+        let mut cloned = new_conn.clone();
+        if let Some(idx) = match_idx {
+            cloned.id = result[idx].id.clone();
+            cloned.folder_id = result[idx].folder_id.clone();
+            result[idx] = cloned;
+            replaced[idx] = true;
+            updated += 1;
+        } else {
+            let base = cloned.id.clone();
+            let mut suffix = 2;
+            while ids.contains(&cloned.id) {
+                cloned.id = format!("{base}-{suffix}");
+                suffix += 1;
+            }
+            ids.insert(cloned.id.clone());
+            result.push(cloned);
+            imported += 1;
+        }
+    }
+    (result, imported, updated)
 }
 
 fn encrypt_connection_fields(
@@ -1656,5 +1677,46 @@ mod folder_serde_tests {
 
         let plain = Folder { color: None, ..coloured };
         assert!(!serde_json::to_string(&plain).unwrap().contains("color"));
+    }
+}
+
+#[cfg(test)]
+mod upsert_tests {
+    use super::*;
+
+    fn conn(id: &str, name: &str, user: &str) -> StoredConnection {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": name, "db_type": "postgres", "host": "10.0.0.5", "port": 5432,
+            "database": "app", "username": user, "filepath": null
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn same_file_entries_for_one_server_are_both_kept() {
+        let incoming = [conn("a1", "App (admin)", "admin"), conn("a2", "App (readonly)", "readonly")];
+        let (result, imported, updated) = upsert_connections(vec![], &incoming);
+        assert_eq!((imported, updated), (2, 0));
+        let names: Vec<_> = result.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["App (admin)", "App (readonly)"]);
+    }
+
+    #[test]
+    fn an_existing_connection_is_updated_once_and_the_rest_are_added() {
+        let existing = vec![conn("old", "App", "admin")];
+        let incoming = [conn("a1", "App (admin)", "admin"), conn("a2", "App (readonly)", "readonly")];
+        let (result, imported, updated) = upsert_connections(existing, &incoming);
+        assert_eq!((imported, updated), (1, 1));
+        assert_eq!(result[0].id, "old");
+        assert_eq!(result[0].name, "App (admin)");
+        assert_eq!(result[1].name, "App (readonly)");
+    }
+
+    #[test]
+    fn colliding_ids_from_the_file_are_made_unique() {
+        let incoming = [conn("same", "App", "admin"), conn("same", "App", "readonly")];
+        let (result, _, _) = upsert_connections(vec![], &incoming);
+        assert_eq!(result[0].id, "same");
+        assert_eq!(result[1].id, "same-2");
     }
 }
