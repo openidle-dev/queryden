@@ -15,6 +15,7 @@ import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { Select } from "../ui/Select";
 import { EDITOR_COLOR_SCHEME_OPTIONS, THEME_OPTIONS, isAppTheme, isEditorColorScheme, type ThemeSetting } from "../../config/themes";
+import { AUTO_SAVE_DIR_PICKER } from "../../utils/autoSavePath";
 
 const resolveThemeOption = (value: string): ThemeSetting => (value === "system" || isAppTheme(value) ? value : "dark");
 
@@ -801,7 +802,8 @@ function AutoSaveSettings() {
                 <input
                   type="text"
                   value={settings.autoSavePath}
-                  onChange={(e) => settings.setSetting("autoSavePath", e.target.value)}
+                  readOnly
+                  title={settings.autoSavePath || undefined}
                   placeholder="Default (app data directory)"
                   className="flex-1 px-2 py-1.5 text-sm rounded bg-[var(--surface-base)] border border-[var(--neutral-6)] outline-none focus:border-[var(--accent-8)] text-[var(--neutral-12)] placeholder:text-[var(--neutral-9)]"
                 />
@@ -810,7 +812,7 @@ function AutoSaveSettings() {
                   onClick={async () => {
                     try {
                       const { open } = await import("@tauri-apps/plugin-dialog");
-                      const selected = await open({ directory: true, multiple: false, title: "Choose Auto-Save Directory" });
+                      const selected = await open(AUTO_SAVE_DIR_PICKER);
                       if (selected && typeof selected === "string") {
                         settings.setSetting("autoSavePath", selected);
                       }
@@ -822,9 +824,18 @@ function AutoSaveSettings() {
                 >
                   Browse
                 </button>
+                {settings.autoSavePath && (
+                  <button
+                    type="button"
+                    onClick={() => settings.setSetting("autoSavePath", "")}
+                    className="px-3 py-1.5 text-xs rounded border border-[var(--neutral-6)] text-[var(--neutral-12)] hover:bg-[var(--neutral-3)] transition-colors"
+                  >
+                    Reset
+                  </button>
+                )}
               </div>
               <p className="text-[10px] text-[var(--neutral-11)] mt-1 opacity-60">
-                Leave empty to use the default app data directory.
+                Choose any folder with Browse; QueryDen gets write access to it. Reset to use the default app data directory.
               </p>
             </div>
           )}

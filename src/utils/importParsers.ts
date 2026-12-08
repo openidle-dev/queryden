@@ -403,13 +403,30 @@ function parseDataGripXML(content: string): ParseResult | null {
 
 // ── pgAdmin (SQLite dump as JSON) ──────────────────────────────────────────
 
+function pgAdminSsh(srv: any): Partial<StoredConnectionDto> {
+  const enabled = Number(srv.UseSSHTunnel ?? srv.use_ssh_tunnel ?? 0) === 1;
+  const sshHost = srv.TunnelHost || srv.tunnel_host || "";
+  if (!enabled || !sshHost) return {};
+  const usesKeyFile = Number(srv.TunnelAuthentication ?? srv.tunnel_authentication ?? 0) === 1;
+  return {
+    ssh_enabled: true,
+    ssh_host: sshHost,
+    ssh_port: safePort(srv.TunnelPort ?? srv.tunnel_port, 22),
+    ssh_username: srv.TunnelUsername || srv.tunnel_username || null,
+    ssh_key_path: usesKeyFile ? srv.TunnelIdentityFile || srv.tunnel_identity_file || null : null,
+  };
+}
+
 function parsePgAdmin(content: string): ParseResult | null {
   try {
     const data = JSON.parse(content);
-    if (!data.servers && !data.Servers) return null;
+    const rawServers = data?.Servers ?? data?.servers;
+    if (!rawServers || typeof rawServers !== "object") return null;
 
-    const servers = data.servers || data.Servers || [];
-    if (!Array.isArray(servers) || servers.length === 0) return null;
+    // pgAdmin's servers.json keys servers by id ({"1": {...}}); accept a list too.
+    const servers = (Array.isArray(rawServers) ? rawServers : Object.values(rawServers))
+      .filter((srv): srv is Record<string, any> => !!srv && typeof srv === "object");
+    if (servers.length === 0) return null;
 
     const connections: StoredConnectionDto[] = [];
     const vaultCreds: VaultCredentialDto[] = [];
@@ -420,6 +437,7 @@ function parsePgAdmin(content: string): ParseResult | null {
       const port = safePort(srv.port ?? srv.Port, 5432);
       const database = srv.database || srv.Database || srv.maintenance_db || srv.MaintenanceDB || "postgres";
       const user = srv.username || srv.Username || srv.user || srv.User || "";
+      const ssh = pgAdminSsh(srv);
 
       if (user) {
         const vcId = newId();
@@ -429,27 +447,32 @@ function parsePgAdmin(content: string): ParseResult | null {
           username: user,
           password: srv.password ?? srv.Password ?? null,
         });
-        connections.push(makeConn({
-          name: name || `${user}@${host}`,
-          db_type: "postgres",
-          host,
-          port,
-          database,
-          is_vault: true,
-          vault_credential_id: vcId,
-        }));
+        connections.push({
+          ...makeConn({
+            name: name || `${user}@${host}`,
+            db_type: "postgres",
+            host,
+            port,
+            database,
+            is_vault: true,
+            vault_credential_id: vcId,
+          }),
+          ...ssh,
+        });
       } else {
-        connections.push(makeConn({
-          name: name || `${host}`,
-          db_type: "postgres",
-          host,
-          port,
-          database,
-        }));
+        connections.push({
+          ...makeConn({
+            name: name || `${host}`,
+            db_type: "postgres",
+            host,
+            port,
+            database,
+          }),
+          ...ssh,
+        });
       }
     }
 
-    if (connections.length === 0) return null;
     return { source: "pgAdmin", connections, vaultCredentials: vaultCreds };
   } catch {
     return null;

@@ -54,4 +54,13 @@ describe("buildConnectionString (multi-connection lazy connect)", () => {
     expect(() => buildConnectionString({ type: "mongodb", host: "h" })).toThrow(/unsupported/i);
     expect(() => buildConnectionString({ type: "" })).toThrow(/unsupported/i);
   });
+
+  it("connects a PostgreSQL-family server with no database to its default database", () => {
+    expect(buildConnectionString({ type: "postgres", host: "h", port: 5432, database: "", username: "u", password: "p" }))
+      .toBe("postgres://u:p@h:5432/postgres");
+    expect(buildConnectionString({ type: "cockroach", host: "h", port: 26257, username: "u", password: "p" }))
+      .toBe("postgres://u:p@h:26257/defaultdb");
+    expect(buildConnectionString({ type: "mysql", host: "h", port: 3306, database: "", username: "u", password: "p" }))
+      .toBe("mysql://u:p@h:3306/");
+  });
 });

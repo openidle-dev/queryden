@@ -13,11 +13,11 @@ import { EmptyStateLauncher } from "./EmptyStateLauncher";
 import { logger } from "../../utils/logger";
 import { splitStatements } from "../../utils/splitStatements";
 import { ddlSyncScope } from "../../utils/ddlSync";
-import { autoSaveFileName } from "../../utils/autoSavePath";
+import { autoSaveErrorMessage, autoSaveFileName } from "../../utils/autoSavePath";
 import { resolveConnectionColor } from "../../utils/folderTree";
 import { mapSelectionStatementsToDocumentLines, mergeGlyphResults } from "../../utils/statementGlyphs";
 import { applyQueryLimit } from "../../utils/applyQueryLimit";
-import { classifyDestructive, formatSqlLiteral, getDefaultPort, isDoBlock as isDoBlockHelper, isMySqlLike, isSelectLike, splitDottedIdentifier, stripSqlToCode, stripTrailingSemicolonAndComments } from "../../utils/sqlDialect";
+import { classifyDestructive, formatSqlLiteral, getDefaultDatabase, getDefaultPort, isDoBlock as isDoBlockHelper, isMySqlLike, isSelectLike, splitDottedIdentifier, stripSqlToCode, stripTrailingSemicolonAndComments } from "../../utils/sqlDialect";
 import { explainPlanFor } from "../../utils/explainPlan";
 import { isBinaryValue } from "../../utils/binaryUtils";
 import { buildTableDdl } from "../../utils/tableDdl";
@@ -545,11 +545,7 @@ export function MainContent() {
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
       logger.error("Open in Explorer failed:", e);
-      showToastMessage(
-        /forbidden|not allowed|scope/i.test(reason)
-          ? `Can't write to the auto-save folder (outside the allowed locations). Pick a folder in your home directory under Settings → Auto Save. (${reason})`
-          : `Could not open the file manager: ${reason}`,
-      );
+      showToastMessage(autoSaveErrorMessage(reason));
     }
   }
 
@@ -3494,7 +3490,7 @@ const executeQuery = useCallback(async (specificQuery?: any, statementInfo?: { l
           onValueChange={async (connId) => {
             const conn = connections.find(c => c.id === connId);
             if (!activeTabId || !conn) return;
-            const defaultDb = conn.database;
+            const defaultDb = conn.database || getDefaultDatabase(conn.type);
             setQueryTabs(prev => prev.map(t => t.id === activeTabId ? {
               ...t,
               target: { connectionId: conn.id, connectionName: conn.name, database: defaultDb }

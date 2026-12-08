@@ -71,7 +71,17 @@ pub(crate) struct Session {
     pub(crate) backend_id: Option<i64>,
     /// When the last statement finished; idle sessions are pinged first.
     pub(crate) last_used: std::sync::Mutex<std::time::Instant>,
+    #[cfg(feature = "sqlite")]
+    pub(crate) sqlite_interrupt: Option<SqliteInterrupt>,
 }
+
+#[cfg(feature = "sqlite")]
+pub(crate) struct SqliteInterrupt(std::ptr::NonNull<libsqlite3_sys::sqlite3>);
+
+#[cfg(feature = "sqlite")]
+unsafe impl Send for SqliteInterrupt {}
+#[cfg(feature = "sqlite")]
+unsafe impl Sync for SqliteInterrupt {}
 
 /// Sessions idle longer than this are pinged before the next run. NATs,
 /// firewalls and managed poolers (Supabase, RDS Proxy, pgbouncer) silently
@@ -80,7 +90,30 @@ pub(crate) const IDLE_PING_AFTER: std::time::Duration = std::time::Duration::fro
 
 impl Session {
     pub(crate) fn new(conn: SessionConn, backend_id: Option<i64>) -> Self {
-        Session { conn: Mutex::new(conn), backend_id, last_used: std::sync::Mutex::new(std::time::Instant::now()) }
+        Session {
+            conn: Mutex::new(conn),
+            backend_id,
+            last_used: std::sync::Mutex::new(std::time::Instant::now()),
+            #[cfg(feature = "sqlite")]
+            sqlite_interrupt: None,
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    pub(crate) async fn sqlite(mut conn: sqlx::SqliteConnection) -> Result<Self, sqlx::Error> {
+        let handle = conn.lock_handle().await?.as_raw_handle();
+        let mut session = Session::new(SessionConn::Sqlite(conn), None);
+        session.sqlite_interrupt = Some(SqliteInterrupt(handle));
+        Ok(session)
+    }
+
+    pub(crate) fn interrupt_locally(&self) -> bool {
+        #[cfg(feature = "sqlite")]
+        if let Some(handle) = &self.sqlite_interrupt {
+            unsafe { libsqlite3_sys::sqlite3_interrupt(handle.0.as_ptr()) };
+            return true;
+        }
+        false
     }
 
     /// False when the session sat idle longer than `idle_after` and its
@@ -112,9 +145,42 @@ impl Session {
 /// Shown when an idle session's connection had died and a new one was opened.
 pub(crate) const RECONNECTED_NOTICE: &str = "QUERYDEN:  The previous connection for this tab was closed by the server or the network while idle; a new one was opened. Session settings (SET …), temporary tables, prepared statements, cursors and any open transaction from before are gone.";
 
+pub(crate) type SessionKey = (String, String);
+
 /// Open sessions keyed by (database URL, session id).
 #[derive(Default)]
-pub struct Sessions(pub(crate) Mutex<HashMap<(String, String), Arc<Session>>>);
+pub struct Sessions {
+    pub(crate) open: Mutex<HashMap<SessionKey, Arc<Session>>>,
+    pub(crate) opening: std::sync::Mutex<HashMap<SessionKey, bool>>,
+}
+
+impl Sessions {
+    pub(crate) fn begin_opening(&self, key: &SessionKey) {
+        if let Ok(mut opening) = self.opening.lock() {
+            opening.insert(key.clone(), false);
+        }
+    }
+
+    pub(crate) fn finish_opening(&self, key: &SessionKey) -> bool {
+        self.opening.lock().ok().and_then(|mut opening| opening.remove(key)).unwrap_or(false)
+    }
+
+    pub(crate) fn cancel_opening(&self, key: &SessionKey) -> bool {
+        match self.opening.lock() {
+            Ok(mut opening) => match opening.get_mut(key) {
+                Some(cancelled) => {
+                    *cancelled = true;
+                    true
+                }
+                None => false,
+            },
+            Err(_) => false,
+        }
+    }
+}
+
+pub(crate) const CANCELLED_WHILE_OPENING: &str =
+    "ERROR:  canceling statement due to user request\n(Stop was pressed while the connection was opening; the statement did not run.)";
 
 macro_rules! collect_results {
     ($conn:expr, $sql:expr, $max_rows:expr, $decode:expr) => {{
@@ -891,7 +957,42 @@ mod sqlite_tests {
 
     async fn session() -> Session {
         let conn = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
-        Session::new(SessionConn::Sqlite(conn), None)
+        Session::sqlite(conn).await.unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn interrupt_stops_a_running_statement_and_keeps_the_session() {
+        let s = Arc::new(session().await);
+        let running = {
+            let s = s.clone();
+            tokio::spawn(async move {
+                s.run(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n",
+                    usize::MAX,
+                )
+                .await
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(s.interrupt_locally());
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), running).await.expect("interrupt ignored").unwrap();
+        let err = result.expect_err("statement should have been interrupted");
+        assert!(err.to_string().contains("interrupt"), "{err}");
+
+        let r = s.run("SELECT 1", usize::MAX).await.unwrap().remove(0);
+        assert_eq!(r.rows, vec![vec![serde_json::json!(1)]]);
+    }
+
+    #[test]
+    fn cancel_during_opening_is_kept_until_the_session_starts() {
+        let sessions = Sessions::default();
+        let key: SessionKey = ("sqlite:x".into(), "tab".into());
+        assert!(!sessions.cancel_opening(&key));
+        sessions.begin_opening(&key);
+        assert!(sessions.cancel_opening(&key));
+        assert!(sessions.finish_opening(&key));
+        assert!(!sessions.finish_opening(&key));
+        assert!(!sessions.cancel_opening(&key));
     }
 
     #[tokio::test]

@@ -52,6 +52,12 @@ export function runInSession(db: SessionDb, sessionId: string, sql: string, maxR
   });
 }
 
+export const SESSION_OPEN_ERROR_PREFIX = "Could not open a connection: ";
+
+export function isSessionOpenError(message: string): boolean {
+  return message.startsWith(SESSION_OPEN_ERROR_PREFIX);
+}
+
 /** Ask the server to cancel the session's running statement. */
 export function cancelSession(db: SessionDb, sessionId: string): Promise<boolean> {
   return invoke<boolean>("plugin:sql|cancel", { db: db.path, session: sessionId });

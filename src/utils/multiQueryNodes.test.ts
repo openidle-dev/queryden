@@ -127,6 +127,28 @@ describe("filterConnectionNodes", () => {
       { connectionId: "p", databases: ["tenant_b"] },
     ]);
   });
+
+  it("shows only databases whose last run failed when given the failed targets", () => {
+    const failed = [t("p", "tenant_a"), t("s", "tenant_a")];
+    expect(filterConnectionNodes(connections, listed, [], { query: "", selectedOnly: false, failed })).toEqual([
+      { connectionId: "p", databases: ["tenant_a"] },
+      { connectionId: "s", databases: ["tenant_a"] },
+    ]);
+    expect(filterConnectionNodes(connections, listed, [t("p", "tenant_a")], { query: "", selectedOnly: true, failed })).toEqual([
+      { connectionId: "p", databases: ["tenant_a"] },
+    ]);
+  });
+
+  it("shows failed targets of a connection whose database list could not be fetched", () => {
+    const unlisted = { s: ["app", "tenant_a"] };
+    const failed = [t("p", "tenant_a"), t("s", "gone")];
+    expect(filterConnectionNodes(connections, unlisted, [], { query: "", selectedOnly: false, failed })).toEqual([
+      { connectionId: "p", databases: ["tenant_a"] },
+    ]);
+    expect(filterConnectionNodes(connections, unlisted, [t("p", "tenant_a")], { query: "tenant", selectedOnly: true, failed })).toEqual([
+      { connectionId: "p", databases: ["tenant_a"] },
+    ]);
+  });
 });
 
 describe("groupNodesByDatabase", () => {

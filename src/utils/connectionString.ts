@@ -16,7 +16,7 @@
  * identically on Windows, Linux and macOS and is unit-testable in Node.
  */
 
-import { getDefaultPort } from "./sqlDialect";
+import { getDefaultDatabase, getDefaultPort } from "./sqlDialect";
 
 export interface ConnectionStringInput {
   /** Engine id: postgres | supabase | cockroach | mysql | mariadb | sqlite | psql */
@@ -67,7 +67,7 @@ export function buildConnectionString(input: ConnectionStringInput): string {
     ? `[${rawHost}]`
     : rawHost;
   const port = input.port || getDefaultPort(type === "psql" ? "postgres" : type);
-  const database = input.database || "";
+  const database = input.database || getDefaultDatabase(type);
   const username = encodeURIComponent(input.username || "");
   const password = encodeURIComponent(input.password || "");
 

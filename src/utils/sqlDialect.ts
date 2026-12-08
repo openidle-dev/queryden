@@ -76,6 +76,17 @@ export function resolveTabHashComments(
   return { hashComments: isMySqlLike(tabConn?.type ?? activeConnType ?? undefined) };
 }
 
+/**
+ * Database a PostgreSQL-family connection opens when none is given, as in
+ * DataGrip: `postgres` (`defaultdb` on CockroachDB). Empty for other engines.
+ */
+export function getDefaultDatabase(type: string | undefined | null): string {
+  const t = (type || "").toLowerCase();
+  if (t === "cockroach") return "defaultdb";
+  if (t === "postgres" || t === "supabase" || t === "psql") return "postgres";
+  return "";
+}
+
 /** Default TCP port for an engine id. Falls back to 5432 for unknown. */
 export function getDefaultPort(type: string | undefined | null): number {
   const t = (type || "").toLowerCase();

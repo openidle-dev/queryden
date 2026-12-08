@@ -4,6 +4,7 @@ import {
   cleanSqlForKeywords,
   escapeSqlStringLiteral,
   formatSqlLiteral,
+  getDefaultDatabase,
   getDefaultPort,
   isDoBlock,
   isMySqlLike,
@@ -266,5 +267,19 @@ describe("classifyDestructive — statement-level", () => {
   it("flags TRUNCATE and DROP", () => {
     expect(flags("TRUNCATE t").isTruncate).toBe(true);
     expect(flags("DROP TABLE t").isDrop).toBe(true);
+  });
+});
+
+describe("getDefaultDatabase", () => {
+  it("opens postgres on PostgreSQL-family servers and defaultdb on CockroachDB", () => {
+    expect(getDefaultDatabase("postgres")).toBe("postgres");
+    expect(getDefaultDatabase("supabase")).toBe("postgres");
+    expect(getDefaultDatabase("psql")).toBe("postgres");
+    expect(getDefaultDatabase("cockroach")).toBe("defaultdb");
+  });
+
+  it("has no default for other engines", () => {
+    expect(getDefaultDatabase("mysql")).toBe("");
+    expect(getDefaultDatabase("sqlite")).toBe("");
   });
 });
